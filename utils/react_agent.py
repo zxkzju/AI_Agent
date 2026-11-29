@@ -1,7 +1,11 @@
 from langchain.agents import create_agent
 from factory import chat_model
 from prompt_loader import load_system_prompt
-from tools import get_local_city, get_weather, fill_context_for_report,web_search,rag_summarize,save_memory,recall_memory
+from tools import (
+    get_local_city, get_weather, fill_context_for_report, web_search, rag_summarize,
+    save_memory, recall_memory,
+    list_uploaded_files, read_uploaded_file, replace_in_uploaded_file, write_uploaded_file,
+)
 from middleware import monitor_tool, log_before_model, report_prompt_switch
 
 class ReactAgent():
@@ -10,6 +14,7 @@ class ReactAgent():
             rag_summarize, get_local_city, get_weather, 
             fill_context_for_report, web_search,
             save_memory, recall_memory,
+            list_uploaded_files, read_uploaded_file, replace_in_uploaded_file, write_uploaded_file,
         ]
         self.agent = create_agent(
             model=chat_model,

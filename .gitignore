@@ -8,6 +8,7 @@ chroma_db/
 # 日志文件
 logs/
 *.log
+botpy.*
 
 # 本地数据（视情况而定，如果不重要就忽略）
 data/

@@ -16,14 +16,31 @@ class RagSummarizeService(object):
         self.model = chat_model
         self.chain = self._init_chain()
     
-    def load_document_from_text(self, text: str, user_id: str, source: str = "user_upload"):
+    def load_document_from_text(self, text: str, user_id: str, source: str = "user_upload", file_md5: str | None = None):
         # 【修复】调用 VectorStoreService 里面真正的入库方法
-        chunk_count = self.vector_store_service.add_user_text(
+        result = self.vector_store_service.add_user_text(
             text=text, 
             user_id=user_id, 
-            source=source
+            source=source,
+            file_md5=file_md5,
         )
-        return f"成功入库 {chunk_count} 个文本切片。"
+        if result["status"] == "duplicate":
+            existing = "、".join(result["existing"])
+            return f"相同内容已在知识库中（{existing}），本次跳过重复入库。"
+        if result["status"] == "empty":
+            return f"文件 {source} 没有解析出有效文本，未入库。"
+        if result["replaced"]:
+            return f"文件 {source} 已更新，旧版本已替换，共入库 {result['chunks']} 个片段。"
+        return f"文件 {source} 已成功入库，共 {result['chunks']} 个片段。"
+
+    def list_user_sources(self, user_id: str) -> list[dict]:
+        return self.vector_store_service.list_user_sources(user_id)
+
+    def delete_user_source(self, user_id: str, source: str) -> int:
+        return self.vector_store_service.delete_user_source(user_id, source)
+
+    def clear_user_documents(self, user_id: str) -> int:
+        return self.vector_store_service.clear_user_documents(user_id)
 
     def _init_chain(self):
         chain = self.prompt_template | self.model | StrOutputParser()
