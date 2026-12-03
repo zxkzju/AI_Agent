@@ -1,7 +1,10 @@
 import asyncio
+import json
 import os
+import time
 import botpy
 from botpy.message import GroupMessage, C2CMessage
+from path_tool import get_abs_path
 
 from psycopg_pool import ConnectionPool
 from psycopg.rows import dict_row
@@ -50,6 +53,64 @@ vision_llm = ChatOpenAI(
 _pool = None
 _agent = None
 USER_HISTORIES = {}
+
+# ================= 主动消息配置 =================
+# 只对私聊（C2C）用户生效：平台不允许群聊主动消息，且主动消息有配额限制
+PROACTIVE_ENABLED = True
+PROACTIVE_IDLE_HOURS = 4            # 用户多久没说话才触发
+PROACTIVE_MAX_PER_DAY = 2           # 每个用户每天最多主动发几条
+PROACTIVE_ACTIVE_HOURS = (9, 23)    # 只在 9:00-23:00 之间发
+PROACTIVE_CHECK_INTERVAL_SEC = 600  # 每 10 分钟检查一次
+
+# openid -> {"last_seen": 时间戳, "last_proactive": 时间戳, "date": "YYYY-MM-DD", "count": 当日条数}
+C2C_USERS = {}
+_STATE_FILE = get_abs_path(os.path.join("data", "qq_c2c_state.json"))
+
+
+def _load_c2c_state():
+    global C2C_USERS
+    try:
+        if os.path.exists(_STATE_FILE):
+            with open(_STATE_FILE, "r", encoding="utf-8") as f:
+                C2C_USERS = json.load(f)
+            print(f"📂 已加载 {len(C2C_USERS)} 个私聊用户状态")
+    except Exception as e:
+        print(f"读取主动消息状态失败: {e}")
+
+
+def _save_c2c_state():
+    try:
+        os.makedirs(os.path.dirname(_STATE_FILE), exist_ok=True)
+        with open(_STATE_FILE, "w", encoding="utf-8") as f:
+            json.dump(C2C_USERS, f, ensure_ascii=False)
+    except Exception as e:
+        print(f"保存主动消息状态失败: {e}")
+
+
+def _touch_c2c_user(openid: str):
+    state = C2C_USERS.setdefault(openid, {"last_seen": 0, "last_proactive": 0, "date": "", "count": 0})
+    state["last_seen"] = time.time()
+    _save_c2c_state()
+
+
+def _generate_proactive_message(user_id: str) -> str:
+    history = USER_HISTORIES.get(user_id, [])
+    now_hint = time.strftime("%Y-%m-%d %H:%M")
+    query = (
+        f"【系统人设】：{BOT_PERSONA}\n\n"
+        f"现在是 {now_hint}。对方有一阵子没找你聊天了，你想主动找他说话："
+        "结合你记得的事情或之前聊过的话题，自然地发一条一两句话的消息"
+        "（可以吐槽、分享新鲜事、关心一下或抛个新话题）。"
+        "不要客套，不要问“有什么可以帮你”，不要提你是AI。"
+    )
+    chunks = []
+    for chunk in _agent.execute_stream(query, user_id=user_id, history=history, summary=""):
+        chunks.append(chunk)
+    reply = "".join(chunks).strip() or "在忙啥呢兄弟？"
+    # 记入短期历史，用户回复时上下文能接上
+    history.append({"role": "assistant", "content": reply})
+    USER_HISTORIES[user_id] = history[-6:]
+    return reply
 
 def init_agent():
     global _pool, _agent
@@ -114,6 +175,42 @@ def get_image_url(message) -> str:
 class MyQQBot(botpy.Client):
     async def on_ready(self):
         print(f"✅ 机器人「{self.robot.name}」已上线！")
+        if PROACTIVE_ENABLED and not getattr(self, "_proactive_started", False):
+            self._proactive_started = True
+            asyncio.create_task(self._proactive_loop())
+
+    async def _proactive_loop(self):
+        while True:
+            await asyncio.sleep(PROACTIVE_CHECK_INTERVAL_SEC)
+            try:
+                await self._maybe_send_proactive()
+            except Exception as e:
+                print(f"主动消息检查出错: {e}")
+
+    async def _maybe_send_proactive(self):
+        hour = time.localtime().tm_hour
+        if not (PROACTIVE_ACTIVE_HOURS[0] <= hour < PROACTIVE_ACTIVE_HOURS[1]):
+            return
+        now = time.time()
+        today = time.strftime("%Y-%m-%d")
+        loop = asyncio.get_event_loop()
+        for openid, state in list(C2C_USERS.items()):
+            if now - state.get("last_seen", 0) < PROACTIVE_IDLE_HOURS * 3600:
+                continue
+            if state.get("date") != today:
+                state["date"] = today
+                state["count"] = 0
+            if state.get("count", 0) >= PROACTIVE_MAX_PER_DAY:
+                continue
+            reply = await loop.run_in_executor(None, _generate_proactive_message, openid)
+            try:
+                await self.api.post_c2c_message(openid=openid, msg_type=0, content=reply)
+                print(f"📤 主动消息已发送给 {openid}: {reply[:40]}")
+            except Exception as e:
+                print(f"❌ 主动消息发送失败 {openid}: {e}")
+            state["count"] = state.get("count", 0) + 1
+            state["last_seen"] = now  # 无论成败都重置计时，避免频繁重试消耗配额和模型调用
+            _save_c2c_state()
 
     async def on_group_at_message_create(self, message: GroupMessage):
         user_query = message.content.strip()
@@ -138,6 +235,7 @@ class MyQQBot(botpy.Client):
         user_id = message.author.user_openid
         msg_id = message.id
         image_url = get_image_url(message)
+        _touch_c2c_user(user_id)
         
         if not user_query and not image_url:
             return
@@ -166,6 +264,7 @@ class MyQQBot(botpy.Client):
         )
 
 if __name__ == "__main__":
+    _load_c2c_state()
     init_agent()
     intents = botpy.Intents(public_messages=True)
     client = MyQQBot(intents=intents)
