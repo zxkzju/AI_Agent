@@ -35,27 +35,31 @@ class VectorStoreService(object):
 
     def add_user_text(self, text: str, user_id: str, source: str = "user_upload", file_md5: str | None = None) -> dict:
         """用户上传文本入库：相同内容（md5）跳过；同名文件先删旧版本再写入"""
-        if file_md5:
-            existing = self._get_user_chunks(user_id, {"file_md5": file_md5})
-            existing_sources = sorted({
-                m.get("source", "未知") for m in (existing.get("metadatas") or []) if m
-            })
-            if existing_sources:
-                return {"status": "duplicate", "source": source, "chunks": 0, "replaced": 0, "existing": existing_sources}
+        try:
+            if file_md5:
+                existing = self._get_user_chunks(user_id, {"file_md5": file_md5})
+                existing_sources = sorted({
+                    m.get("source", "未知") for m in (existing.get("metadatas") or []) if m
+                })
+                if existing_sources:
+                    return {"status": "duplicate", "source": source, "chunks": 0, "replaced": 0, "existing": existing_sources}
 
-        replaced = self.delete_user_source(user_id, source)
+            replaced = self.delete_user_source(user_id, source)
 
-        metadata = {"source": source, "user_id": user_id}
-        if file_md5:
-            metadata["file_md5"] = file_md5
-        doc = Document(page_content=text, metadata=metadata)
-        split_docs = self.spliter.split_documents([doc])
-        if not split_docs:
-            return {"status": "empty", "source": source, "chunks": 0, "replaced": replaced}
+            metadata = {"source": source, "user_id": user_id}
+            if file_md5:
+                metadata["file_md5"] = file_md5
+            doc = Document(page_content=text, metadata=metadata)
+            split_docs = self.spliter.split_documents([doc])
+            if not split_docs:
+                return {"status": "empty", "source": source, "chunks": 0, "replaced": replaced}
 
-        self.vector_store.add_documents(split_docs)
-        logger.info(f"用户 {user_id} 上传的文件 {source} 入库成功，共 {len(split_docs)} 个切片（替换旧切片 {replaced} 个）")
-        return {"status": "added", "source": source, "chunks": len(split_docs), "replaced": replaced}
+            self.vector_store.add_documents(split_docs)
+            logger.info(f"用户 {user_id} 上传的文件 {source} 入库成功，共 {len(split_docs)} 个切片（替换旧切片 {replaced} 个）")
+            return {"status": "added", "source": source, "chunks": len(split_docs), "replaced": replaced}
+        except Exception as e:
+            logger.error(f"用户 {user_id} 上传文件 {source} 入库失败: {e}", exc_info=True)
+            return {"status": "error", "source": source, "error": str(e)}
 
     def list_user_sources(self, user_id: str) -> list[dict]:
         """按文件名聚合用户知识库，返回 [{source, chunks}]"""

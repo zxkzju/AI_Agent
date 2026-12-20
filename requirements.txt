@@ -1,0 +1,36 @@
+# 运行环境：Python 3.11
+# 版本下限取自本机实测环境（2026-12），如升级请同步更新此处
+
+# ================= Web UI =================
+streamlit>=1.66.1
+
+# ================= LLM 编排框架 =================
+langchain>=1.4.7                  # create_agent / agents.middleware / ToolRuntime
+langchain-core>=1.7.0
+langchain-openai>=1.7.3           # ChatOpenAI（MaaS 兼容模式）
+langchain-community>=0.4.2        # DashScopeEmbeddings / 文档加载器
+langchain-text-splitters>=1.1.3
+langgraph>=1.2.18                 # store.postgres.PostgresStore / Command / Runtime
+
+# ================= 向量库与数据库 =================
+chromadb>=0.4.24
+langchain-chroma>=0.2.3
+psycopg[binary,pool]>=3.3.9       # 连接池 + PostgresStore（db.py / qq_bot.py）
+
+# ================= 模型平台 SDK =================
+dashscope>=2.0.2                  # 嵌入模型（text-embedding-v4）
+tavily-python>=0.8.5              # 联网搜索工具
+
+# ================= 文档解析与生成（file_handler.py）=================
+pypdf>=7.1.0                      # PDF 读取
+python-docx>=1.2.0                # .docx 读写
+reportlab>=5.1.3                  # 纯文本重排版生成 PDF（内置 STSong 中文字体）
+pywin32>=312; sys_platform == "win32"   # 老式 .doc 解析/保格式替换需本机 Word COM
+
+# ================= QQ 机器人 =================
+qq-botpy-v2>=1.0.2
+
+# ================= 基础库 =================
+PyYAML>=6.0.3
+requests>=2.34.2
+typing_extensions>=4.16.0

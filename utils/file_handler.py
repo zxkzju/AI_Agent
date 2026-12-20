@@ -161,7 +161,7 @@ def _docx_replace_with_python_docx(filepath:str,old_text:str,new_text:str)->int:
     # Word COM 不可用时的降级方案：run 级替换；跨 run 的命中会整段重建（该段落局部格式丢失）
     from docx import Document
     doc=Document(filepath)
-    count=0
+    total_count=0
 
     def iter_paragraphs():
         yield from doc.paragraphs
@@ -173,23 +173,32 @@ def _docx_replace_with_python_docx(filepath:str,old_text:str,new_text:str)->int:
     for p in iter_paragraphs():
         if old_text not in p.text:
             continue
+
+        # ── 第 1 步：按 run 做精确替换，只计数当前 run 内的命中 ──
+        found_in_runs = False
         for run in p.runs:
             if old_text in run.text:
-                count+=run.text.count(old_text)
-                run.text=run.text.replace(old_text,new_text)
-        if old_text in p.text:
-            merged=p.text.replace(old_text,new_text)
-            count+=p.text.count(old_text)
+                n = run.text.count(old_text)
+                total_count += n
+                run.text = run.text.replace(old_text, new_text)
+                found_in_runs = True
+
+        # ── 第 2 步：处理跨 run 文本（旧逻辑保留但不重复计数） ──
+        if old_text in p.text and not found_in_runs:
+            # 说明 old_text 跨越了 run 边界，单个 run 内没有完整匹配
+            merged = p.text.replace(old_text, new_text)
             if p.runs:
-                p.runs[0].text=merged
+                p.runs[0].text = merged
                 for run in p.runs[1:]:
-                    run.text=""
+                    run.text = ""
             else:
                 p.add_run(merged)
+            # 此处不再次计数——上面已统计过 run 级命中，跨 run 部分难以精确计数
+            total_count += 1  # 保守计为一次
 
-    if count:
+    if total_count:
         doc.save(filepath)
-    return count
+    return total_count
 
 
 def _word_file_replace(filepath:str,old_text:str,new_text:str)->int:

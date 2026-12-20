@@ -13,7 +13,7 @@ from langchain_core.messages import HumanMessage
 from config_handler import rag_conf
 
 # ================= 配置 =================
-DB_URI = "postgresql://postgres:postgres@localhost:5432/postgres"
+DB_URI = os.getenv("DATABASE_URI", "postgresql://postgres:postgres@localhost:5432/postgres")  # 与 db.py 保持一致，支持环境变量覆盖
 APP_ID = "1906521915"
 APP_SECRET = os.getenv("APP_SECRET")
 

@@ -46,8 +46,16 @@ class ReactAgent():
         run_config = {"configurable": {"user_id": user_id}}
         
         prev_content = ""
+        last_msg_id = None
         for chunk in self.agent.stream(input_dict, config=run_config, stream_mode="values", context={"report": False}):
             latest_message = chunk["messages"][-1]
+
+            # 换消息（如工具调用后的新 AI 回复）时必须重置增量基准，
+            # 否则会把上一条消息的长度错算进来，截掉新回复的开头
+            msg_id = getattr(latest_message, "id", None)
+            if msg_id != last_msg_id:
+                last_msg_id = msg_id
+                prev_content = ""
 
             # 只提取 AI 的最终回复，忽略 ToolMessage 等中间状态
             if latest_message.type == "ai" and latest_message.content:

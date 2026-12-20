@@ -273,24 +273,38 @@ with st.sidebar:
     user_files = list_user_uploaded_files(st.session_state["user_id"])
     if user_files:
         with st.expander(f"我的文件（{len(user_files)}）", expanded=True):
+            uid = st.session_state["user_id"]
             for item in user_files:
-                size_kb = item["size"] / 1024
-                with st.container(horizontal=True, vertical_alignment="center"):
-                    if item["size"] <= 5 * 1024 * 1024:  # 5MB 以内才提供下载
+                cache_key = f"file_cache_{uid}_{item['name']}"
+                cached_mtime = st.session_state.get(cache_key + "_mtime")
+                # 文件未修改时从缓存读取数据，避免重复 I/O
+                if st.session_state.get(cache_key + "_mtime") != item["mtime"]:
+                    try:
                         with open(item["path"], "rb") as f:
-                            file_data = f.read()
+                            st.session_state[cache_key] = f.read()
+                    except FileNotFoundError:
+                        st.session_state.pop(cache_key, None)
+                    st.session_state[cache_key + "_mtime"] = item["mtime"]
+
+                file_data = st.session_state.get(cache_key)
+                size_kb = item["size"] / 1024
+                label_suffix = f"（{time.strftime('%m-%d %H:%M', time.localtime(item['mtime']))}）"
+                with st.container(horizontal=True, vertical_alignment="center"):
+                    if file_data is not None and item["size"] <= 5 * 1024 * 1024:
                         st.download_button(
-                            f"下载 {item['name']}（{time.strftime('%m-%d %H:%M', time.localtime(item['mtime']))}）",
+                            f"下载 {item['name']} {label_suffix}",
                             data=file_data,
                             file_name=item["name"],
-                            key=f"download_{st.session_state['user_id']}_{item['name']}",
+                            key=f"download_{uid}_{item['name']}",
                             width="stretch",
                         )
+                    elif file_data is None:
+                        st.warning(f"{item['name']}（文件不存在或读取失败）")
                     else:
                         st.caption(f"{item['name']}（{size_kb:.0f} KB，文件过大不提供在线下载）")
                     st.button(
                         "删除",
-                        key=f"del_file_{st.session_state['user_id']}_{item['name']}",
+                        key=f"del_file_{uid}_{item['name']}",
                         on_click=delete_work_file,
                         args=(item["name"],),
                     )
@@ -398,9 +412,7 @@ if chat_value and (chat_value.text.strip() or chat_value.files):
         def capture(generator, cache_list):
             for chunk in generator:
                 cache_list.append(chunk)
-                for char in chunk:
-                    time.sleep(0.01)
-                    yield char
+                yield from chunk
 
         with st.chat_message("assistant"):
             st.write_stream(capture(re_stream, ai_res_list))

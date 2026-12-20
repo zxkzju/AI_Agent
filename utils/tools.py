@@ -104,6 +104,8 @@ def get_local_city() -> dict:
 @tool(description="从当前用户的专属向量检索库中检索参考资料")
 def rag_summarize(query: str, runtime: ToolRuntime) -> str:
     user_id = runtime.config.get("configurable", {}).get("user_id", "default_user")
+    if not query or not query.strip():
+        return "查询内容为空，请先提供要检索的关键词。"
     return rag.rag_summarize(query, user_id=user_id)
 
 @tool(description="无入参和返回值，为后续提示词切换提供上下文信息")
