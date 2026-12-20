@@ -14,12 +14,15 @@ from file_handler import (
     delete_user_uploaded_file,
     save_user_image,
     resolve_user_image,
+    extract_text_from_bytes,
 )
 from vision_utils import describe_image
 from user_store import register_user, verify_user
 import conversation_store
-import pypdf
-import io
+
+CHAT_FILE_PREVIEW_CHARS = 8000
+IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp")
+CHAT_FILE_TYPES = ["png", "jpg", "jpeg", "webp", "pdf", "doc", "docx", "txt", "md"]
 
 # 初始化 RAG 服务（缓存，避免重复加载模型）
 @st.cache_resource
@@ -193,8 +196,8 @@ with st.sidebar:
     st.divider()
     st.subheader("知识库管理")
     uploaded_file = st.file_uploader(
-        "上传 PDF 或 TXT 文件",
-        type=["pdf", "txt"],
+        "上传 PDF、Word 或 TXT 文件",
+        type=["pdf", "txt", "doc", "docx"],
         key=f"kb_uploader_{st.session_state.get('kb_uploader_reset', 0)}",
     )
     
@@ -206,26 +209,23 @@ with st.sidebar:
         
         if st.session_state.get("last_uploaded") != upload_tag:
             with st.spinner("正在解析并存入向量数据库..."):
-                file_content = ""
-                if uploaded_file.type == "application/pdf":
-                    pdf_reader = pypdf.PdfReader(io.BytesIO(file_bytes))
-                    for page in pdf_reader.pages:
-                        text = page.extract_text()
-                        if text:
-                            file_content += text + "\n"
+                try:
+                    file_content = extract_text_from_bytes(uploaded_file.name, file_bytes)
+                except Exception as e:
+                    st.error(f"文件 {uploaded_file.name} 解析失败：{e}")
                 else:
-                    file_content = file_bytes.decode("utf-8")
-
-                # 调用 RAG 服务入库（相同内容自动跳过，同名文件自动替换旧版本）
-                result_msg = rag_service.load_document_from_text(
-                    text=file_content, 
-                    user_id=st.session_state["user_id"], 
-                    source=uploaded_file.name,
-                    file_md5=file_md5,
-                )
-                
+                    if file_content.strip():
+                        # 调用 RAG 服务入库（相同内容自动跳过，同名文件自动替换旧版本）
+                        result_msg = rag_service.load_document_from_text(
+                            text=file_content, 
+                            user_id=st.session_state["user_id"], 
+                            source=uploaded_file.name,
+                            file_md5=file_md5,
+                        )
+                        st.success(result_msg)
+                    else:
+                        st.warning(f"文件 {uploaded_file.name} 没有解析出有效文本内容，未入库。")
                 st.session_state["last_uploaded"] = upload_tag
-                st.success(result_msg)
 
     kb_sources = rag_service.list_user_sources(st.session_state["user_id"])
     if kb_sources:
@@ -255,8 +255,8 @@ with st.sidebar:
     st.caption("上传文件后，在聊天中直接说出修改要求（如：把 xxx.txt 里的“广东”全部改成“广西”），AI 会直接修改本地文件。")
 
     work_file = st.file_uploader(
-        "上传待处理文件（可编辑文本）",
-        type=["txt", "md", "csv", "json", "py", "html", "xml", "yaml", "yml", "log"],
+        "上传待处理文件（文本 / Word / PDF）",
+        type=["txt", "md", "csv", "json", "py", "html", "xml", "yaml", "yml", "log", "doc", "docx", "pdf"],
         key=f"work_file_uploader_{st.session_state.get('work_uploader_reset', 0)}",
     )
 
@@ -274,16 +274,20 @@ with st.sidebar:
     if user_files:
         with st.expander(f"我的文件（{len(user_files)}）", expanded=True):
             for item in user_files:
-                with open(item["path"], "rb") as f:
-                    file_data = f.read()
+                size_kb = item["size"] / 1024
                 with st.container(horizontal=True, vertical_alignment="center"):
-                    st.download_button(
-                        f"下载 {item['name']}（{time.strftime('%m-%d %H:%M', time.localtime(item['mtime']))}）",
-                        data=file_data,
-                        file_name=item["name"],
-                        key=f"download_{st.session_state['user_id']}_{item['name']}",
-                        width="stretch",
-                    )
+                    if item["size"] <= 5 * 1024 * 1024:  # 5MB 以内才提供下载
+                        with open(item["path"], "rb") as f:
+                            file_data = f.read()
+                        st.download_button(
+                            f"下载 {item['name']}（{time.strftime('%m-%d %H:%M', time.localtime(item['mtime']))}）",
+                            data=file_data,
+                            file_name=item["name"],
+                            key=f"download_{st.session_state['user_id']}_{item['name']}",
+                            width="stretch",
+                        )
+                    else:
+                        st.caption(f"{item['name']}（{size_kb:.0f} KB，文件过大不提供在线下载）")
                     st.button(
                         "删除",
                         key=f"del_file_{st.session_state['user_id']}_{item['name']}",
@@ -299,10 +303,12 @@ for msg in st.session_state["messages"]:
             if os.path.exists(image_path):
                 st.image(image_path, width=300)
         st.write(msg.get("display", msg["content"]))
+        if msg.get("files"):
+            st.caption("附件：" + "、".join(msg["files"]))
 
 chat_value = st.chat_input(
     accept_file="multiple",
-    file_type=["png", "jpg", "jpeg", "webp"],
+    file_type=CHAT_FILE_TYPES,
     max_upload_size=7,  # MB，视觉接口对 data URI 有大小限制
 )
 
@@ -310,20 +316,43 @@ if chat_value and (chat_value.text.strip() or chat_value.files):
     user_text = (chat_value.text or "").strip()
 
     saved_images = []
+    saved_files = []
     image_descs = []
-    for img in chat_value.files or []:
-        data = img.getvalue()
-        saved_images.append(save_user_image(st.session_state["user_id"], img.name, data))
-        with st.spinner(f"正在识别图片 {img.name}..."):
+    file_notes = []
+    for attached in chat_value.files or []:
+        data = attached.getvalue()
+        ext = os.path.splitext(attached.name)[1].lower()
+        if ext in IMAGE_EXTS:
+            saved_images.append(save_user_image(st.session_state["user_id"], attached.name, data))
+            with st.spinner(f"正在识别图片 {attached.name}..."):
+                try:
+                    image_descs.append(describe_image(data, attached.type or "image/png", user_text))
+                except Exception as e:
+                    st.warning(f"图片 {attached.name} 识别失败：{e}")
+        else:
+            # 文档类附件同时保存到【文件处理】区，AI 可以用文件工具继续读取和修改
+            save_uploaded_file(st.session_state["user_id"], attached.name, data)
+            saved_files.append(attached.name)
             try:
-                image_descs.append(describe_image(data, img.type or "image/png", user_text))
+                text = extract_text_from_bytes(attached.name, data)
             except Exception as e:
-                st.warning(f"图片 {img.name} 识别失败：{e}")
+                file_notes.append(f"文件 {attached.name} 已保存到【文件处理】区，但内容解析失败：{e}")
+            else:
+                snippet = text[:CHAT_FILE_PREVIEW_CHARS]
+                if len(text) > CHAT_FILE_PREVIEW_CHARS:
+                    snippet += "\n……（内容过长，仅节选前部；完整内容可调用 read_uploaded_file 查看）"
+                file_notes.append(f"文件 {attached.name} 已保存到【文件处理】区，内容如下：\n{snippet}")
 
-    display_text = user_text or "（发送了图片）"
-    content = user_text or "请查看我发送的图片"
+    if saved_images and not saved_files:
+        display_text = user_text or "（发送了图片）"
+        content = user_text or "请查看我发送的图片"
+    else:
+        display_text = user_text or "（发送了附件）"
+        content = user_text or "请查看我发送的附件"
     if image_descs:
         content += "\n\n" + "\n\n".join(f"> 图片描述：{d}" for d in image_descs)
+    if file_notes:
+        content += "\n\n" + "\n\n".join(f"> {n}" for n in file_notes)
 
     with st.chat_message("user"):
         for rel_name in saved_images:
@@ -331,10 +360,14 @@ if chat_value and (chat_value.text.strip() or chat_value.files):
             if os.path.exists(image_path):
                 st.image(image_path, width=300)
         st.write(display_text)
+        if saved_files:
+            st.caption("附件：" + "、".join(saved_files))
 
     user_msg = {"role": "user", "content": content, "display": display_text}
     if saved_images:
         user_msg["images"] = saved_images
+    if saved_files:
+        user_msg["files"] = saved_files
     st.session_state["messages"].append(user_msg)
 
     # 【对话压缩逻辑】

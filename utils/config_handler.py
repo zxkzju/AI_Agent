@@ -27,7 +27,3 @@ rag_conf=load_rag_config()
 chroma_conf=load_chroma_config()
 prompts_conf=load_prompts_config()
 agent_conf=load_agent_config()
-
-
-# if __name__ == '__main__':
-#     print(rag_conf["chat_model_name"])

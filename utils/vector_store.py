@@ -152,9 +152,3 @@ class VectorStoreService(object):
                 logger.error(f"[加载知识库]{path}内容加载失败：{str(e)}",exc_info=True)    #exc_info为True会记录详细的报错堆栈，否则只会记录报错信息本身
                 continue
 
-
-
-# if __name__=='__main__':
-#     vs=VectorStoreService()
-
-#     vs.load_document()

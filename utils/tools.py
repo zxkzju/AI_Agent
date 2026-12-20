@@ -12,6 +12,7 @@ from file_handler import (
     list_user_uploaded_files,
     read_user_uploaded_file,
     write_user_uploaded_file,
+    replace_in_user_file,
 )
 from logger_handler import logger
 from tavily import TavilyClient  
@@ -128,7 +129,6 @@ def web_search(query: str) -> str:
                 continue
             logger.error(f"Tavily 搜索最终失败：{error_msg}")
             return f"搜索暂时不可用：{error_msg}"
-    return "搜索暂时不可用"
 
 # ================= 4. 长期记忆工具 =================
 class MemoryEntry(TypedDict):
@@ -148,7 +148,7 @@ def recall_memory(runtime: ToolRuntime) -> str:
 
 compressor_llm = ChatOpenAI(
     model=rag_conf["ys_chat_model_name"],
-    base_url="https://ws-dp8z53dewsii2bnm.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+    base_url=rag_conf["maas_base_url"],
 )
 
 @tool(description="将用户透露的重要信息保存到长期记忆中。")
@@ -204,7 +204,7 @@ def list_uploaded_files(runtime: ToolRuntime) -> str:
     ]
     return "当前用户已上传的文件如下：\n" + "\n".join(lines)
 
-@tool(description="读取用户上传文件的文本内容。修改文件前必须先调用此工具核对原文，以保证替换内容与原文完全一致。")
+@tool(description="读取用户上传文件的文本内容（支持文本文件、Word .docx/.doc、PDF，PDF 提取的是纯文本）。修改文件前必须先调用此工具核对原文，以保证替换内容与原文完全一致。")
 def read_uploaded_file(filename: str, runtime: ToolRuntime) -> str:
     user_id = _current_user_id(runtime)
     try:
@@ -220,30 +220,29 @@ def read_uploaded_file(filename: str, runtime: ToolRuntime) -> str:
     line_count = text.count("\n") + 1
     return f"文件 {filename}（共约 {line_count} 行）的内容如下：\n{text}"
 
-@tool(description="在用户上传的文件中把 old_text 精确替换为 new_text，并直接写回本地文件。old_text 必须与原文完全一致（包括空格和换行），不确定原文时先调用 read_uploaded_file。")
+@tool(description="在用户上传的文件中把 old_text 精确替换为 new_text，并直接写回本地文件（支持文本文件、Word .docx/.doc、PDF，PDF 会按纯文本重建版式）。old_text 必须与原文完全一致（包括空格和换行），不确定原文时先调用 read_uploaded_file。")
 def replace_in_uploaded_file(filename: str, old_text: str, new_text: str, runtime: ToolRuntime) -> str:
     user_id = _current_user_id(runtime)
     if not old_text:
         return "替换失败：old_text 不能为空，请提供需要被替换的原文。"
+    if old_text == new_text:
+        return "替换失败：old_text 与 new_text 相同，文件内容没有变化。"
 
     try:
-        text = read_user_uploaded_file(user_id, filename, max_chars=None)
+        count, note = replace_in_user_file(user_id, filename, old_text, new_text)
     except FileNotFoundError:
         return f"文件 {filename} 不存在，请先调用 list_uploaded_files 查看可编辑的文件。"
     except ValueError as e:
         return f"替换失败：{str(e)}"
+    except Exception as e:
+        return f"替换失败：{str(e)}"
 
-    if old_text == new_text:
-        return "替换失败：old_text 与 new_text 相同，文件内容没有变化。"
-
-    count = text.count(old_text)
     if count == 0:
         return "替换失败：文件里没有找到与 old_text 完全一致的文本。请先调用 read_uploaded_file 核对原文（空格、换行、标点必须完全一致）。"
 
-    filepath = write_user_uploaded_file(user_id, filename, text.replace(old_text, new_text))
-    return f"已替换 {count} 处并直接写回本地文件：{filepath}"
+    return f"已替换 {count} 处并直接写回本地文件。{note}"
 
-@tool(description="用完整的新内容整体覆盖用户上传的文件（文件不存在时新建到本地），直接写入磁盘。只有需要大范围重写整篇文件时才使用，局部修改优先用 replace_in_uploaded_file。")
+@tool(description="用完整的新内容整体覆盖用户上传的文件（文件不存在时新建到本地），直接写入磁盘。支持文本文件、Word .docx、PDF（.pdf/.docx 按纯文本重建，原版式会丢失）。只有需要大范围重写整篇文件时才使用，局部修改优先用 replace_in_uploaded_file。")
 def write_uploaded_file(filename: str, content: str, runtime: ToolRuntime) -> str:
     user_id = _current_user_id(runtime)
     try:

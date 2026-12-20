@@ -53,10 +53,3 @@ def get_logger(
 
 #快捷获取日志器
 logger=get_logger()
-
-
-# if __name__ == '__main__':
-#     logger.info("信息日志")
-#     logger.error("错误日志")
-#     logger.warning("警告日志")
-#     logger.debug("调试日志")

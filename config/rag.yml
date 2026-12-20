@@ -1,3 +1,21 @@
+# ================= LLM 模型配置 =================
+
+# 主聊天模型：用于 RAG 问答、React Agent 对话
 chat_model_name: qwen3.8-max-0902
-embedding_model_name: text-embedding-v4
+
+# 辅助聊天模型：用于记忆压缩等轻量任务
 ys_chat_model_name: qwen3.7-plus
+
+# 视觉模型：用于图片识别 / 多模态理解
+vision_model_name: qwen3-vl-plus
+
+# 文本嵌入模型：用于向量存储（Chroma）
+embedding_model_name: text-embedding-v4
+
+# ================= API 地址 =================
+
+# MaaS 平台地址（主聊天 + 辅助聊天 + 嵌入）
+maas_base_url: https://ws-dp8z53dewsii2bnm.cn-beijing.maas.aliyuncs.com/compatible-mode/v1
+
+# DashScope 直连地址（视觉模型专用）
+dashscope_base_url: https://dashscope.aliyuncs.com/compatible-mode/v1

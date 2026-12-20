@@ -2,11 +2,12 @@
 import base64
 from langchain_openai import ChatOpenAI
 from langchain_core.messages import HumanMessage
+from config_handler import rag_conf
 
 # 与 QQ 端使用同一视觉模型（DashScope 兼容模式，复用 OPENAI_API_KEY 环境变量）
 _vision_llm = ChatOpenAI(
-    model="qwen3-vl-plus",
-    base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
+    model=rag_conf["vision_model_name"],
+    base_url=rag_conf["dashscope_base_url"],
 )
 
 

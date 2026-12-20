@@ -18,7 +18,7 @@ class ChatModelFactory(BaseModelFactory):
     def generator(self)->Optional[Embeddings | BaseChatModel]:
         return ChatOpenAI(
             model=rag_conf["chat_model_name"],
-            base_url="https://ws-dp8z53dewsii2bnm.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+            base_url=rag_conf["maas_base_url"],
         )
     
 
