@@ -4,9 +4,10 @@ import yaml
 
 
 def _load_yaml(path: str, encoding: str = "utf-8") -> dict:
-    """通用 YAML 加载器，使用 SafeLoader 防止任意代码执行，并自带文件/编码错误处理。"""
     with open(path, "r", encoding=encoding) as f:
         data = yaml.safe_load(f.read())
+    if data is None:
+        data = {}  # 空文件兜底为空字典
     if not isinstance(data, dict):
         raise ValueError(f"配置文件 {path} 期望为字典类型，实际为 {type(data).__name__}")
     return data
