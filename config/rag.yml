@@ -8,7 +8,7 @@ chat_model_options:
   - qwen3.8-max-0902
   - qwen3.7-plus
 
-# 辅助聊天模型：用于记忆压缩等轻量任务
+# 辅助聊天模型：用于 planner / reviewer 结构化输出、会话摘要与记忆压缩等轻量任务
 ys_chat_model_name: qwen3.7-plus
 
 # 视觉模型：用于图片识别 / 多模态理解
