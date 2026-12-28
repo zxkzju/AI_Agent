@@ -12,6 +12,7 @@ from logger_handler import logger
 from vision_utils import describe_image_source
 
 IMAGE_FOLLOWUP_WINDOW = agent_conf.get("qq_image_followup_window", 300)
+PLACEHOLDER_TEXTS = {"（发送了图片）", "（发送了附件）"}
 
 
 def _append_image_desc(message: HumanMessage, descriptions: list[str]) -> HumanMessage:
@@ -29,6 +30,8 @@ def intake_node(state: AgentState, runtime: Runtime[AgentContext]) -> dict:
 
     ctx = runtime.context or {}
     user_text = (last.additional_kwargs or {}).get("display") or ""
+    if user_text in PLACEHOLDER_TEXTS:
+        user_text = ""
 
     pending = state.get("pending_images") or []
     if pending:
@@ -46,7 +49,7 @@ def intake_node(state: AgentState, runtime: Runtime[AgentContext]) -> dict:
             updates["last_image"] = {"source": pending[-1], "ts": time.time()}
         return updates
 
-    # 手机QQ图文不能同发：发图后追问窗内的文字，连同上一张图一起重新理解
+    # 手机QQ图文不能同发：发图后追问窗内的文字，连同上一张图一起重新理解（窗口从发图时刻起算，追问不续期）
     if ctx.get("channel") == "qq":
         last_image = state.get("last_image") or {}
         source = last_image.get("source")
@@ -57,8 +60,5 @@ def intake_node(state: AgentState, runtime: Runtime[AgentContext]) -> dict:
             except Exception as e:
                 logger.warning(f"[intake] 图片追问识别失败（{source}）：{e}")
                 return {}
-            return {
-                "messages": [_append_image_desc(last, [desc])],
-                "last_image": {"source": source, "ts": time.time()},
-            }
+            return {"messages": [_append_image_desc(last, [desc])]}
     return {}

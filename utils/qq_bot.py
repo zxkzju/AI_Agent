@@ -4,7 +4,7 @@ import re
 
 import botpy
 from botpy.message import C2CMessage, GroupMessage
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage
 
 from agent import get_graph
 from logger_handler import logger
@@ -51,19 +51,36 @@ def _has_image(message) -> bool:
     return False
 
 
+def _strip_mentions(content: str | None) -> str:
+    return re.sub(r"<@[^>]*>", "", content or "").strip()
+
+
 def init_agent():
     get_graph()
     print("✅ Agent 初始化完成，等待 QQ 消息...")
 
 
 def _extract_reply(state) -> str:
-    # 最终回答由 writer 节点产出，是历史消息里最后一条不含工具调用的 AI 消息
+    # 最终回答由 writer 节点产出，取本轮（最后一条用户消息之后）最后一条不含工具调用的 AI 消息
     for m in reversed(state.get("messages") or []):
+        if isinstance(m, HumanMessage):
+            break
         if isinstance(m, AIMessage) and not getattr(m, "tool_calls", None):
             content = m.content if isinstance(m.content, str) else ""
             if content.strip():
                 return content.strip()
     return ""
+
+
+def _cleanup_failed_turn(config: dict) -> None:
+    # 生成失败时撤回本轮悬空的用户消息，避免下一轮出现连续两条用户消息
+    try:
+        graph = get_graph()
+        messages = list((graph.get_state(config).values or {}).get("messages") or [])
+        if messages and isinstance(messages[-1], HumanMessage) and getattr(messages[-1], "id", None):
+            graph.update_state(config, {"messages": [RemoveMessage(id=messages[-1].id)]})
+    except Exception as e:
+        logger.warning(f"[qq_bot] 回滚失败的用户消息出错：{e}")
 
 
 def _run_graph_sync(user_query: str, image_url: str | None, user_id: str) -> str:
@@ -82,6 +99,7 @@ def _run_graph_sync(user_query: str, image_url: str | None, user_id: str) -> str
         state = get_graph().invoke(input_state, config, context=context)
     except Exception as e:
         logger.error(f"[qq_bot] 生成回复失败（{user_id}）：{e}")
+        _cleanup_failed_turn(config)
         return "哎呀，我刚刚系统出bug了！"
     return _extract_reply(state) or "我脑子卡壳了。"
 
@@ -114,13 +132,13 @@ class MyQQBot(botpy.Client):
     async def on_group_at_message_create(self, message: GroupMessage):
         if _is_duplicate(message.id):
             return
-        await self._reply_group(message, "群聊@", (message.content or "").strip())
+        await self._reply_group(message, "群聊@", _strip_mentions(message.content))
 
     async def on_group_message_create(self, message: GroupMessage):
         # 群消息全量模式：群里每条消息都会推送，需在群里开启「获取群内全部消息」
         if _is_duplicate(message.id) or getattr(message.author, "bot", False):
             return
-        user_query = re.sub(r"<@[^>]*>", "", message.content or "").strip()
+        user_query = _strip_mentions(message.content)
         if not user_query and not get_image_url(message):
             return
         hit = (
@@ -134,6 +152,8 @@ class MyQQBot(botpy.Client):
         await self._reply_group(message, "群全量", user_query)
 
     async def on_c2c_message_create(self, message: C2CMessage):
+        if _is_duplicate(message.id):
+            return
         user_query = message.content.strip()
         user_id = message.author.user_openid
         msg_id = message.id

@@ -144,11 +144,12 @@ compressor_llm = ChatOpenAI(
 def save_memory(content: str, category: str, runtime: ToolRuntime) -> str:
     assert runtime.store is not None
     user_id = _runtime_user_id(runtime)
-    items = runtime.store.search((user_id, "memories"))
+    items = runtime.store.search((user_id, "memories"), limit=50)
     
     if len(items) >= 10:
         try:
-            old_items = items[:5]
+            # search 按 updated_at 倒序返回，这里取最早的 5 条合并
+            old_items = sorted(items, key=lambda it: it.updated_at)[:5]
             old_text = "\n".join([f"- {item.value.get('content', '')}" for item in old_items])
             
             prompt = f"你是一个记忆压缩助手。请将以下关于该用户的碎片化记忆，合并成一段精炼的、不超过 150 字的总结。要求：保留所有核心事实，去除冗余。直接输出总结内容。碎片记忆：{old_text}"

@@ -15,7 +15,7 @@ def recall_node(state: AgentState, runtime: Runtime[AgentContext]) -> dict:
     ctx = runtime.context or {}
     user_id = ctx.get("user_id", "default_user")
     try:
-        items = store.search((user_id, "memories"))
+        items = store.search((user_id, "memories"), limit=50)
     except Exception as e:
         logger.error(f"[recall] 查询长期记忆失败：{e}")
         return {"memory_block": ""}
@@ -24,5 +24,6 @@ def recall_node(state: AgentState, runtime: Runtime[AgentContext]) -> dict:
         emit(runtime, "召回长期记忆：无")
         return {"memory_block": ""}
     emit(runtime, f"召回长期记忆 {len(items)} 条")
+    items = sorted(items, key=lambda it: it.updated_at)
     lines = [f"- {item.value.get('content', '')}" for item in items]
     return {"memory_block": "\n".join(lines)}

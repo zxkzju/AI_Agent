@@ -2,7 +2,7 @@ import streamlit as st
 import hashlib
 import os
 import time
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage
 from agent import get_graph
 from agent.prompts import DEFAULT_SUMMARY
 from logger_handler import logger
@@ -22,6 +22,8 @@ import conversation_store
 CHAT_FILE_PREVIEW_CHARS = 8000
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp")
 CHAT_FILE_TYPES = ["png", "jpg", "jpeg", "webp", "pdf", "doc", "docx", "txt", "md"]
+IMAGE_PLACEHOLDER = "（发送了图片）"
+ATTACH_PLACEHOLDER = "（发送了附件）"
 
 # 初始化 RAG 服务（全局单例，与工具共用同一个实例）
 rag_service = get_rag_service()
@@ -141,12 +143,12 @@ def delete_chat(conversation_id: int):
         _ensure_active_conversation()
 
 def _active_title(messages) -> str | None:
-    # 标题用用户原始文字（display），避免把图片描述/文件预览截进标题
+    # 标题用用户原始文字（display），避免把图片描述/文件预览截进标题；纯附件占位文案不作标题
     for m in messages:
         if isinstance(m, HumanMessage):
             extra = m.additional_kwargs or {}
             text = (extra.get("display") or (m.content if isinstance(m.content, str) else "")).strip()
-            if text:
+            if text and text not in (IMAGE_PLACEHOLDER, ATTACH_PLACEHOLDER):
                 return text[:20] + ("…" if len(text) > 20 else "")
     return None
 
@@ -303,7 +305,6 @@ with st.sidebar:
             uid = st.session_state["user_id"]
             for item in user_files:
                 cache_key = f"file_cache_{uid}_{item['name']}"
-                cached_mtime = st.session_state.get(cache_key + "_mtime")
                 # 文件未修改时从缓存读取数据，避免重复 I/O
                 if st.session_state.get(cache_key + "_mtime") != item["mtime"]:
                     try:
@@ -388,10 +389,10 @@ if chat_value and (chat_value.text.strip() or chat_value.files):
                 file_notes.append(f"文件 {attached.name} 已保存到【文件处理】区，内容如下：\n{snippet}")
 
     if saved_images and not saved_files:
-        display_text = user_text or "（发送了图片）"
+        display_text = user_text or IMAGE_PLACEHOLDER
         content = user_text or "请查看我发送的图片"
     else:
-        display_text = user_text or "（发送了附件）"
+        display_text = user_text or ATTACH_PLACEHOLDER
         content = user_text or "请查看我发送的附件"
     if file_notes:
         content += "\n\n" + "\n\n".join(f"> {n}" for n in file_notes)
@@ -445,6 +446,13 @@ if chat_value and (chat_value.text.strip() or chat_value.files):
         except Exception as e:
             ok = False
             logger.error(f"[app] 生成回复失败：{e}")
+            # 撤回本轮悬空的用户消息，避免下一轮出现连续两条用户消息
+            try:
+                cur = list((graph.get_state(config).values or {}).get("messages") or [])
+                if cur and isinstance(cur[-1], HumanMessage) and getattr(cur[-1], "id", None):
+                    graph.update_state(config, {"messages": [RemoveMessage(id=cur[-1].id)]})
+            except Exception as rollback_err:
+                logger.warning(f"[app] 回滚失败的用户消息出错：{rollback_err}")
             status_box.update(label="协作失败", state="error", expanded=True)
             st.error(f"生成回复失败：{e}")
         else:

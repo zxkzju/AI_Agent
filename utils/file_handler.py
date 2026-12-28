@@ -1,9 +1,7 @@
-import io, os, hashlib, re, tempfile, time
+import io, os, re, tempfile, time
 from contextlib import contextmanager
 from logger_handler import logger
 from path_tool import get_abs_path
-from langchain_core.documents import Document
-from langchain_community.document_loaders import PyPDFLoader,TextLoader
 
 
 # ================= 用户上传文件的本地存储与读写 =================
@@ -13,8 +11,14 @@ _UNSAFE_NAME_CHARS = re.compile(r'[\\/:*?"<>|\r\n\t]')
 
 
 def _safe_path_component(name:str)->str:           #过滤文件名中的路径分隔符与非法字符，防止路径穿越
-    name=_UNSAFE_NAME_CHARS.sub("_",name).strip().strip(".")[:100]
-    return name or "default"
+    name=_UNSAFE_NAME_CHARS.sub("_",name).strip().rstrip(". ")
+    if len(name)>100:
+        # 超长文件名截断 stem，保住扩展名，否则读取时无法按类型解析
+        stem,ext=os.path.splitext(name)
+        name=stem[:100-len(ext)]+ext if 0<len(ext)<=20 else name[:100]
+    if not name or name.strip(".")=="":
+        return "default"
+    return name
 
 
 def get_user_upload_dir(user_id:str)->str:
@@ -52,13 +56,20 @@ def list_user_uploaded_files(user_id:str)->list[dict]:
 
 # ================= 文档解析与生成（文本 / Word / PDF） =================
 
-def _decode_bytes(raw:bytes)->str:
-    for encoding in ("utf-8-sig","gb18030"):
+def _detect_encoding(raw:bytes)->str:
+    if raw.startswith(b"\xef\xbb\xbf"):
+        return "utf-8-sig"
+    for encoding in ("utf-8","gb18030"):
         try:
-            return raw.decode(encoding)
+            raw.decode(encoding)
+            return encoding
         except UnicodeDecodeError:
             continue
-    return raw.decode("utf-8",errors="replace")
+    return "utf-8"
+
+
+def _decode_bytes(raw:bytes)->str:
+    return raw.decode(_detect_encoding(raw),errors="replace")
 
 
 def _pdf_bytes_to_text(data:bytes)->str:
@@ -352,10 +363,21 @@ def replace_in_user_file(user_id:str,filename:str,old_text:str,new_text:str)->tu
             logger.info(f"[文件处理]用户{user_id}的PDF {filename}已替换{count}处并重新生成")
         return count,"PDF 不支持原地编辑：已提取全文替换后重新生成同名 PDF，原版式会丢失。"
 
-    text=read_user_uploaded_file(user_id,filename,max_chars=None)
+    with open(filepath,"rb") as f:
+        raw=f.read()
+    encoding=_detect_encoding(raw)
+    text=raw.decode(encoding,errors="replace")
     count=text.count(old_text)
     if count:
-        write_user_uploaded_file(user_id,filename,text.replace(old_text,new_text))
+        new_content=text.replace(old_text,new_text)
+        try:
+            data=new_content.encode(encoding)
+        except UnicodeEncodeError:
+            # 新文本超出原编码字符集时退回 UTF-8，避免写丢失败
+            encoding="utf-8"
+            data=new_content.encode(encoding)
+        with open(filepath,"wb") as f:
+            f.write(data)
         logger.info(f"[文件处理]用户{user_id}的文件{filename}已替换{count}处")
     return count,""
 
@@ -388,60 +410,3 @@ def save_user_image(user_id:str,filename:str,data:bytes)->str:
 
 def resolve_user_image(user_id:str,rel_name:str)->str:
     return os.path.join(get_user_upload_dir(user_id),IMAGE_SUBDIR,os.path.basename(rel_name))
-
-
-
-def get_file_md5_hex(filepath:str):               #获取文件的md5的十六进制字符串
-    if not os.path.exists(filepath):
-        logger.error(f"[md5计算]文件{filepath}不存在")
-        return
-    
-    if not os.path.isfile(filepath):
-        logger.error(f"[md5计算]路径{filepath}不是文件")
-        return
-    
-    md5_obj=hashlib.md5()
-
-    chunk_size=4096                              #4KB分片，避免文件过大
-
-    try:
-        with open(filepath,"rb") as f:          #分片后必须二进制读取
-            while chunk := f.read(chunk_size):
-                md5_obj.update(chunk)
-            
-            md5_hex=md5_obj.hexdigest()
-            return md5_hex
-    except Exception as e:
-        logger.error(f"计算文件{filepath}md5失败,{str(e)}")
-        return None
-
-
-
-def listdir_with_allowed_type(path:str,allowed_types:tuple[str]):      #返回文件夹内的文件列表（允许的文件后缀）
-    files=[]
-
-    if not os.path.isdir(path):
-        logger.error(f"路径{path}不是文件夹")
-        return allowed_types
-    
-    for f in os.listdir(path):
-        if(f.endswith(allowed_types)):
-            files.append(os.path.join(path,f))
-    
-    return tuple(files)
-
-
-
-def pdf_loader(filepath:str,password=None):
-    return PyPDFLoader(
-        file_path=filepath,
-        mode="single",
-        password=None,
-    ).load()
-
-
-def txt_loader(filepath:str):
-    return TextLoader(
-        file_path=filepath,
-        encoding="utf-8"
-    ).load()
