@@ -1,0 +1,12 @@
+# ================= Agent 图配置 =================
+
+# 会话压缩（compact 节点）：消息数超过 compact_max_messages 时，
+# 把最老的消息连同旧摘要合并成新的“前情提要”，只保留最近 compact_keep_tail 条
+compact_max_messages: 10
+compact_keep_tail: 4
+
+# QQ 图片追问窗口（秒）：发图后这段时间内的文字消息会连同上一张图一起理解
+qq_image_followup_window: 300
+
+# 审核驳回后允许重新派发的最大次数（0 表示审核不通过也不重试）
+review_max_retries: 1
