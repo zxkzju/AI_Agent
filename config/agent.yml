@@ -11,6 +11,9 @@ qq_image_followup_window: 300
 # 审核驳回后允许重新派发的最大次数（0 表示审核不通过也不重试）
 review_max_retries: 1
 
+# planner 每轮最多派发的子任务数（子 Agent 并行执行，同类任务合并为一个）
+max_tasks: 3
+
 # ================= 长期记忆（Postgres Store） =================
 
 # recall 节点与 save_memory 工具每次拉取该用户记忆的上限

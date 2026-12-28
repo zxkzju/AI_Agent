@@ -47,7 +47,7 @@ pip install -r requirements.txt
 | `DATABASE_URI` | PostgreSQL 连接串，默认 `postgresql://postgres:postgres@localhost:5432/postgres` |
 | `APP_SECRET` | QQ 机器人 AppSecret（APP_ID 在 `utils/qq_bot.py` 顶部） |
 
-模型名称（含侧边栏可选的聊天模型列表 `chat_model_options`）、接口地址、分块参数、压缩阈值、长期记忆阈值、审核重试次数、提示词路径分别在 `config/rag.yml`、`config/chroma.yml`、`config/agent.yml`、`config/prompts.yml` 中配置。
+模型名称（含侧边栏可选的聊天模型列表 `chat_model_options`）、接口地址、分块参数、压缩阈值、长期记忆阈值、审核重试次数、最多任务数（`max_tasks`，默认 3）、提示词路径分别在 `config/rag.yml`、`config/chroma.yml`、`config/agent.yml`、`config/prompts.yml` 中配置。
 
 ### 4. 启动 Web 端
 
@@ -74,7 +74,7 @@ agent_project_langgraph/
 ├── config/
 │   ├── rag.yml              # 模型名与接口地址
 │   ├── chroma.yml           # 向量库与分块参数
-│   ├── agent.yml            # 图参数（会话压缩阈值、长期记忆阈值、QQ 追问窗口、审核重试）
+│   ├── agent.yml            # 图参数（最多任务数、会话压缩阈值、长期记忆阈值、QQ 追问窗口、审核重试）
 │   └── prompts.yml          # 提示词文件路径
 ├── prompts/                 # writer / planner / reviewer / research / file / memory / qq_persona / rag_summarize
 ├── utils/
@@ -105,7 +105,7 @@ agent_project_langgraph/
 ## 多 Agent 协作流程
 
 ```text
-START → intake（图片/追问识别）→ recall（召回长期记忆）→ planner（分析问题、派发 ≤3 个任务）
+START → intake（图片/追问识别）→ recall（召回长期记忆）→ planner（分析问题、派发 ≤ max_tasks 个任务）
       → workers（并行执行 research / file / memory 子 Agent）→ reviewer（审核）
           ├─ 不通过且未达重试上限 → 回到 planner 重新规划
           └─ 通过 / 重试耗尽 → writer（总结回答，Web 端逐 token 流式）

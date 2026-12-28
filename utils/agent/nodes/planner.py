@@ -9,10 +9,11 @@ from pydantic import BaseModel, Field
 from agent.events import brief, emit
 from agent.prompts import DEFAULT_SUMMARY, load_prompt
 from agent.state import AgentContext, AgentState
+from config_handler import agent_conf
 from logger_handler import logger
 from tools import compressor_llm
 
-MAX_TASKS = 3
+MAX_TASKS = int(agent_conf.get("max_tasks", 3))
 
 
 class PlannedTask(BaseModel):
@@ -60,8 +61,9 @@ def planner_node(state: AgentState, runtime: Runtime[AgentContext]) -> dict:
 
     tasks: list[dict] = []
     try:
+        system_prompt = load_prompt("planner_prompt_path").replace("{max_tasks}", str(MAX_TASKS))
         decision = compressor_llm.with_structured_output(TaskPlan).invoke([
-            SystemMessage(content=load_prompt("planner_prompt_path")),
+            SystemMessage(content=system_prompt),
             HumanMessage(content="\n\n".join(parts)),
         ])
         tasks = [t.model_dump() for t in decision.tasks][:MAX_TASKS]
