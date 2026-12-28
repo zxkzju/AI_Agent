@@ -4,18 +4,22 @@ import threading
 from vector_store import VectorStoreService
 from prompt_loader import load_rag_prompt
 from langchain_core.prompts import PromptTemplate
-from factory import chat_model
+from factory import get_chat_model
 from langchain_core.output_parsers import StrOutputParser
 from config_handler import chroma_conf
 from logger_handler import logger
+
+
+def _snippet(text: str, limit: int = 160) -> str:
+    s = " ".join(str(text or "").split())
+    return s if len(s) <= limit else s[:limit] + "…"
+
 
 class RagSummarizeService(object):
     def __init__(self):
         self.vector_store_service = VectorStoreService()
         self.prompt_text = load_rag_prompt()
         self.prompt_template = PromptTemplate.from_template(self.prompt_text)
-        self.model = chat_model
-        self.chain = self._init_chain()
     
     def load_document_from_text(self, text: str, user_id: str, source: str = "user_upload", file_md5: str | None = None):
         # 【修复】调用 VectorStoreService 里面真正的入库方法
@@ -43,10 +47,6 @@ class RagSummarizeService(object):
     def clear_user_documents(self, user_id: str) -> int:
         return self.vector_store_service.clear_user_documents(user_id)
 
-    def _init_chain(self):
-        chain = self.prompt_template | self.model | StrOutputParser()
-        return chain
-
     def retriever_docs(self, query: str, user_id: str):
         """从底层 Chroma 检索，强制按 user_id 过滤；检索失败返回空列表，绝不退回无过滤检索"""
         try:
@@ -59,27 +59,29 @@ class RagSummarizeService(object):
             logger.error(f"按 user_id 过滤的检索失败，返回空结果（不退回无过滤检索）: {e}")
             return []
 
-    def rag_summarize(self, query: str, user_id: str) -> str:
-        # print(f"\n--- 用户提问: {query} ---")
+    def rag_summarize(self, query: str, user_id: str, model_name: str | None = None) -> tuple[str, list[dict]]:
+        """检索并总结，返回 (总结文本, RAG 命中参考资料 [{"source", "snippet"}])"""
         context_docs = self.retriever_docs(query, user_id=user_id)
-        #print(f"--- 检索到了 {len(context_docs)} 个文档 ---")
-        # for d in context_docs:
-        #     print(f"    [切片内容]: {d.page_content[:50]}... [元数据]: {d.metadata}")
         if not context_docs:
-            return "在你的专属知识库中没有找到相关参考资料。"
+            return "在你的专属知识库中没有找到相关参考资料。", []
 
         context = ""
-        idx = 0
-        for doc in context_docs:
-            idx += 1
+        references = []
+        for idx, doc in enumerate(context_docs, 1):
             context += f"【参考资料{idx}】：{doc.page_content} | 参考元数据：{doc.metadata}\n"
+            references.append({
+                "source": str(doc.metadata.get("source", "未知")),
+                "snippet": _snippet(doc.page_content),
+            })
 
-        return self.chain.invoke(
+        chain = self.prompt_template | get_chat_model(model_name) | StrOutputParser()
+        answer = chain.invoke(
             {
                 "input": query,
                 "context": context,
             }
         )
+        return answer, references
 
 
 _rag_service = None

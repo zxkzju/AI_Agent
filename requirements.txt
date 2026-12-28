@@ -13,7 +13,8 @@ langchain-text-splitters>=1.1.3
 langgraph>=1.2.18                 # store.postgres.PostgresStore / Command / Runtime
 
 # ================= 向量库与数据库 =================
-chromadb>=0.4.24
+chromadb>=0.6.3,<0.7.0            # 0.6.x 起兼容 numpy 2（0.4.x 的 np.NaN 已移除会报错）；<0.7.0 与 langchain-chroma 对齐
+posthog<6                         # chromadb 0.6.x 仍按 posthog 旧接口（位置参数）上报遥测，posthog>=6 每次调用都刷参数错误日志
 langchain-chroma>=0.2.3
 psycopg[binary,pool]>=3.3.9       # 连接池 + PostgresStore（db.py / qq_bot.py）
 
@@ -34,6 +35,3 @@ qq-botpy-v2>=1.0.2
 PyYAML>=6.0.3
 requests>=2.34.2
 typing_extensions>=4.16.0
-
-qq-botpy
-psycopg-pool

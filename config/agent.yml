@@ -10,3 +10,14 @@ qq_image_followup_window: 300
 
 # 审核驳回后允许重新派发的最大次数（0 表示审核不通过也不重试）
 review_max_retries: 1
+
+# ================= 长期记忆（Postgres Store） =================
+
+# recall 节点与 save_memory 工具每次拉取该用户记忆的上限
+memory_fetch_limit: 50
+
+# save_memory 时该用户记忆条数达到此值，把最早的一批压缩成一条总结
+memory_compress_threshold: 10
+
+# 每次压缩合并的最早记忆条数
+memory_compress_batch: 5

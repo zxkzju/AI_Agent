@@ -1,7 +1,12 @@
 # ================= LLM 模型配置 =================
 
-# 主聊天模型：用于 RAG 问答、React Agent 对话
+# 主聊天模型（默认聊天模型，作用于最终回答、子 Agent 执行与 RAG 总结）
 chat_model_name: qwen3.8-max-0902
+
+# Web 侧边栏可切换的聊天模型列表（作用于 writer 最终回答与子 Agent 执行）；默认模型始终在列表第一位
+chat_model_options:
+  - qwen3.8-max-0902
+  - qwen3.7-plus
 
 # 辅助聊天模型：用于记忆压缩等轻量任务
 ys_chat_model_name: qwen3.7-plus

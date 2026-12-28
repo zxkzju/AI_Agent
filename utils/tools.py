@@ -4,7 +4,7 @@ import time
 import uuid
 from langchain.tools import tool, ToolRuntime
 from langchain_openai import ChatOpenAI
-from config_handler import rag_conf
+from config_handler import agent_conf, rag_conf
 from langchain_core.messages import SystemMessage
 from rag_service import get_rag_service
 from file_handler import (
@@ -28,6 +28,14 @@ def _runtime_user_id(runtime: ToolRuntime) -> str:
     if isinstance(ctx, dict) and ctx.get("user_id"):
         return ctx["user_id"]
     return (getattr(runtime, "config", None) or {}).get("configurable", {}).get("user_id", "default_user")
+
+
+def _runtime_model(runtime: ToolRuntime) -> str | None:
+    """运行上下文里用户选择的聊天模型，未选择时返回 None（由工厂取默认模型）。"""
+    ctx = getattr(runtime, "context", None)
+    if isinstance(ctx, dict):
+        return ctx.get("model") or None
+    return None
 
 
 # ================= 2. 高德天气相关函数 =================
@@ -107,12 +115,15 @@ def get_local_city() -> dict:
         return {} # 加 return
 
 # ================= 3. 其他工具 =================
-@tool(description="从当前用户的专属向量检索库中检索参考资料")
-def rag_summarize(query: str, runtime: ToolRuntime) -> str:
+@tool(response_format="content_and_artifact", description="从当前用户的专属向量检索库中检索参考资料")
+def rag_summarize(query: str, runtime: ToolRuntime):
     user_id = _runtime_user_id(runtime)
     if not query or not query.strip():
-        return "查询内容为空，请先提供要检索的关键词。"
-    return get_rag_service().rag_summarize(query, user_id=user_id)
+        return "查询内容为空，请先提供要检索的关键词。", {"references": []}
+    answer, references = get_rag_service().rag_summarize(
+        query, user_id=user_id, model_name=_runtime_model(runtime)
+    )
+    return answer, {"references": references}
 
 tavily_client = TavilyClient(api_key=TAVILY_KEY)
 
@@ -135,6 +146,10 @@ def web_search(query: str) -> str:
             return f"搜索暂时不可用：{error_msg}"
 
 # ================= 4. 长期记忆工具 =================
+MEMORY_FETCH_LIMIT = int(agent_conf.get("memory_fetch_limit", 50))
+MEMORY_COMPRESS_THRESHOLD = int(agent_conf.get("memory_compress_threshold", 10))
+MEMORY_COMPRESS_BATCH = int(agent_conf.get("memory_compress_batch", 5))
+
 compressor_llm = ChatOpenAI(
     model=rag_conf["ys_chat_model_name"],
     base_url=rag_conf["maas_base_url"],
@@ -144,12 +159,12 @@ compressor_llm = ChatOpenAI(
 def save_memory(content: str, category: str, runtime: ToolRuntime) -> str:
     assert runtime.store is not None
     user_id = _runtime_user_id(runtime)
-    items = runtime.store.search((user_id, "memories"), limit=50)
+    items = runtime.store.search((user_id, "memories"), limit=MEMORY_FETCH_LIMIT)
     
-    if len(items) >= 10:
+    if len(items) >= MEMORY_COMPRESS_THRESHOLD:
         try:
-            # search 按 updated_at 倒序返回，这里取最早的 5 条合并
-            old_items = sorted(items, key=lambda it: it.updated_at)[:5]
+            # search 按 updated_at 倒序返回，这里取最早的若干条合并
+            old_items = sorted(items, key=lambda it: it.updated_at)[:MEMORY_COMPRESS_BATCH]
             old_text = "\n".join([f"- {item.value.get('content', '')}" for item in old_items])
             
             prompt = f"你是一个记忆压缩助手。请将以下关于该用户的碎片化记忆，合并成一段精炼的、不超过 150 字的总结。要求：保留所有核心事实，去除冗余。直接输出总结内容。碎片记忆：{old_text}"

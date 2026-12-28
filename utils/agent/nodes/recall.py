@@ -4,7 +4,10 @@ from langgraph.runtime import Runtime
 
 from agent.events import emit
 from agent.state import AgentContext, AgentState
+from config_handler import agent_conf
 from logger_handler import logger
+
+MEMORY_FETCH_LIMIT = int(agent_conf.get("memory_fetch_limit", 50))
 
 
 def recall_node(state: AgentState, runtime: Runtime[AgentContext]) -> dict:
@@ -15,7 +18,7 @@ def recall_node(state: AgentState, runtime: Runtime[AgentContext]) -> dict:
     ctx = runtime.context or {}
     user_id = ctx.get("user_id", "default_user")
     try:
-        items = store.search((user_id, "memories"), limit=50)
+        items = store.search((user_id, "memories"), limit=MEMORY_FETCH_LIMIT)
     except Exception as e:
         logger.error(f"[recall] 查询长期记忆失败：{e}")
         return {"memory_block": ""}

@@ -21,6 +21,16 @@ def emit_token(runtime, text: str) -> None:
         pass
 
 
+def emit_references(runtime, items: list[dict]) -> None:
+    writer = getattr(runtime, "stream_writer", None)
+    if writer is None:
+        return
+    try:
+        writer({"type": "references", "items": items})
+    except Exception:
+        pass
+
+
 def brief(text, limit: int = 60) -> str:
     s = str(text or "").replace("\n", " ").strip()
     return s if len(s) <= limit else s[:limit] + "…"

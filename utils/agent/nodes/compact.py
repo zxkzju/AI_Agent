@@ -12,7 +12,6 @@ from memory_utils import summarize_history
 
 MAX_MESSAGES = agent_conf.get("compact_max_messages", 10)
 KEEP_TAIL = agent_conf.get("compact_keep_tail", 4)
-SUMMARY_FAILED = "前情摘要生成失败，请重试。"
 ROLE_MAP = {"human": "user", "ai": "assistant"}
 
 
@@ -39,11 +38,11 @@ def compact_node(state: AgentState, runtime: Runtime[AgentContext]) -> dict:
     old_text = "\n".join(
         f"{ROLE_MAP.get(m.type, m.type)}: {_message_text(m)}" for m in old_messages
     )
-    prev_summary = state.get("summary") or "无前情提要。"
+    prev_summary = state.get("summary") or DEFAULT_SUMMARY
     combined_text = f"之前的摘要：{prev_summary}\n\n最近对话：\n{old_text}"
 
-    new_summary = (summarize_history(combined_text) or "").strip()
-    if not new_summary or new_summary in (SUMMARY_FAILED, DEFAULT_SUMMARY):
+    new_summary = summarize_history(combined_text)
+    if not new_summary or new_summary == DEFAULT_SUMMARY:
         logger.error("[compact] 摘要生成失败，本轮跳过压缩")
         emit(runtime, "压缩前情提要失败，本轮跳过")
         return {}

@@ -32,11 +32,13 @@ CREATE TABLE IF NOT EXISTS chat_conversations (
     user_id TEXT NOT NULL,
     title TEXT NOT NULL DEFAULT '新对话',
     summary TEXT NOT NULL DEFAULT '无前情提要。',
-    messages JSONB NOT NULL DEFAULT '[]'::jsonb,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 )
 """
+
+# 消息正文已由 LangGraph checkpoint 接管，旧版会话表里的 messages 列统一清理
+_DROP_LEGACY_COLUMN_SQL = "ALTER TABLE chat_conversations DROP COLUMN IF EXISTS messages"
 
 _CREATE_INDEX_SQL = """
 CREATE INDEX IF NOT EXISTS idx_chat_conversations_user
@@ -53,5 +55,6 @@ def ensure_schema() -> None:
         return
     with get_pool().connection() as conn:
         conn.execute(_CREATE_TABLE_SQL)
+        conn.execute(_DROP_LEGACY_COLUMN_SQL)
         conn.execute(_CREATE_INDEX_SQL)
     _schema_ready = True

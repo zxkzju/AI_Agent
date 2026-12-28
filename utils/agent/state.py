@@ -16,6 +16,7 @@ class AgentState(BaseAgentState):
     # 多 Agent 协作
     plan: NotRequired[list[dict]]          # planner 派发的任务清单 [{"agent", "instruction"}]
     task_results: NotRequired[list[dict]]  # workers 执行结果 [{"agent", "instruction", "ok", "output", "error"}]
+    references: NotRequired[list[dict]]    # 本轮 RAG 命中的参考资料 [{"source", "snippet"}]
     review_attempts: NotRequired[int]      # 本轮已被审核驳回的次数
     review_passed: NotRequired[bool]
     retry_feedback: NotRequired[str]
@@ -26,3 +27,4 @@ class AgentContext(TypedDict):
 
     user_id: str
     channel: Literal["web", "qq"]
+    model: NotRequired[str]  # 本轮使用的聊天模型名，缺省用配置默认模型

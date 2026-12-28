@@ -3,10 +3,10 @@
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langgraph.runtime import Runtime
 
-from agent.events import emit, emit_token
+from agent.events import emit, emit_references, emit_token
 from agent.prompts import build_writer_prompt
 from agent.state import AgentContext, AgentState
-from factory import chat_model
+from factory import get_chat_model
 
 
 def writer_node(state: AgentState, runtime: Runtime[AgentContext]) -> dict:
@@ -15,6 +15,7 @@ def writer_node(state: AgentState, runtime: Runtime[AgentContext]) -> dict:
     messages = list(state.get("messages") or [])
     tasks = state.get("plan") or []
     results = state.get("task_results") or []
+    references = state.get("references") or []
 
     system_text = build_writer_prompt(
         channel,
@@ -39,11 +40,16 @@ def writer_node(state: AgentState, runtime: Runtime[AgentContext]) -> dict:
     else:
         emit(runtime, "生成最终回答")
 
+    if references:
+        emit_references(runtime, references)
+
     # 逐 token 流式生成：token 经 custom 事件发给 UI，同时拼出完整回答存回状态
+    model = get_chat_model(ctx.get("model"))
     answer = ""
-    for chunk in chat_model.stream(llm_messages):
+    for chunk in model.stream(llm_messages):
         text = chunk.content if isinstance(chunk.content, str) else ""
         if text:
             answer += text
             emit_token(runtime, text)
-    return {"messages": [AIMessage(content=answer)]}
+    extra = {"references": references} if references else {}
+    return {"messages": [AIMessage(content=answer, additional_kwargs=extra)]}

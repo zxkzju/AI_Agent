@@ -74,7 +74,7 @@ def planner_node(state: AgentState, runtime: Runtime[AgentContext]) -> dict:
     else:
         emit(runtime, "规划：无需专业任务，直接回答")
 
-    updates: dict = {"plan": tasks, "task_results": [], "retry_feedback": ""}
+    updates: dict = {"plan": tasks, "task_results": [], "references": [], "retry_feedback": ""}
     if not is_retry:
         updates["review_attempts"] = 0
     return updates

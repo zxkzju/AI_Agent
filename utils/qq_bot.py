@@ -1,13 +1,18 @@
 import asyncio
+import logging
 import os
 import re
+from logging.handlers import TimedRotatingFileHandler
+
+# QQ 机器人进程的日志统一写到 logs/qq/，必须在导入 logger_handler 之前设置
+os.environ["AGENT_LOG_SUBDIR"] = "qq"
 
 import botpy
 from botpy.message import C2CMessage, GroupMessage
 from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage
 
 from agent import get_graph
-from logger_handler import logger
+from logger_handler import LOG_DIR, logger
 
 # ================= 配置 =================
 APP_ID = "1906521915"
@@ -180,8 +185,21 @@ class MyQQBot(botpy.Client):
             openid=user_id, msg_type=0, msg_id=msg_id, msg_seq=2, content=reply_text
         )
 
+def _bot_log_handler() -> dict:
+    # botpy 自身的日志也放到 logs/qq/（按天滚动保留 7 份），不再落在当前工作目录
+    return {
+        "handler": TimedRotatingFileHandler,
+        "format": "%(asctime)s\t[%(levelname)s]\t(%(filename)s:%(lineno)s)%(funcName)s\t%(message)s",
+        "level": logging.DEBUG,
+        "when": "D",
+        "backupCount": 7,
+        "encoding": "utf-8",
+        "filename": os.path.join(LOG_DIR, "botpy.log"),
+    }
+
+
 if __name__ == "__main__":
     init_agent()
     intents = botpy.Intents(public_messages=True)
-    client = MyQQBot(intents=intents)
+    client = MyQQBot(intents=intents, ext_handlers=[_bot_log_handler()])
     client.run(appid=APP_ID, secret=APP_SECRET)

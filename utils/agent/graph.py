@@ -8,18 +8,16 @@ from agent.nodes.planner import planner_node
 from agent.nodes.recall import recall_node
 from agent.nodes.reviewer import reviewer_node, route_after_review
 from agent.nodes.writer import writer_node
-from agent.nodes.workers import build_worker_agents, make_workers_node
+from agent.nodes.workers import make_workers_node
 from agent.state import AgentContext, AgentState
 
 
 def build_graph(checkpointer=None, store=None):
-    worker_agents = build_worker_agents(store)
-
     workflow = StateGraph(AgentState, context_schema=AgentContext)
     workflow.add_node("intake", intake_node)
     workflow.add_node("recall", recall_node)
     workflow.add_node("planner", planner_node)
-    workflow.add_node("workers", make_workers_node(worker_agents))
+    workflow.add_node("workers", make_workers_node(store))
     workflow.add_node("reviewer", reviewer_node)
     workflow.add_node("writer", writer_node)
     workflow.add_node("compact", compact_node)

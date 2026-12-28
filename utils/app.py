@@ -5,6 +5,7 @@ import time
 from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage
 from agent import get_graph
 from agent.prompts import DEFAULT_SUMMARY
+from factory import get_chat_model_options
 from logger_handler import logger
 from rag_service import get_rag_service
 from file_handler import (
@@ -62,43 +63,20 @@ def _thread_config(conversation_id: int | None = None) -> dict:
     return {"configurable": {"thread_id": f"web:{cid}"}}
 
 def _agent_context() -> dict:
-    return {"user_id": st.session_state["user_id"], "channel": "web"}
-
-def _legacy_to_messages(raw_messages: list) -> list:
-    """把旧版存在会话表 messages 字段里的字典消息转成 LangChain 消息。"""
-    converted = []
-    for m in raw_messages or []:
-        role, content = m.get("role"), m.get("content", "")
-        if role == "assistant":
-            converted.append(AIMessage(content=content))
-        elif role == "user":
-            extra = {"display": m.get("display", content)}
-            if m.get("images"):
-                extra["images"] = m["images"]
-            if m.get("files"):
-                extra["files"] = m["files"]
-            converted.append(HumanMessage(content=content, additional_kwargs=extra))
-    return converted
+    return {
+        "user_id": st.session_state["user_id"],
+        "channel": "web",
+        "model": st.session_state.get("chat_model_name"),
+    }
 
 def _load_conversation(conv: dict):
     st.session_state["conversation_id"] = conv["id"]
-    graph = get_graph()
-    config = _thread_config(conv["id"])
-    values = graph.get_state(config).values or {}
-    if not values.get("messages") and conv.get("messages"):
-        # 旧数据懒迁移：checkpoint 还没有记录时，从会话表的 messages 字段恢复历史
-        seeded = _legacy_to_messages(conv["messages"])
-        if seeded:
-            graph.update_state(config, {
-                "messages": seeded,
-                "summary": conv.get("summary") or DEFAULT_SUMMARY,
-            })
-            values = graph.get_state(config).values or {}
+    values = get_graph().get_state(_thread_config(conv["id"])).values or {}
     st.session_state["messages"] = list(values.get("messages") or [])
 
 def _start_new_conversation(greeting: str):
     user = st.session_state["user_id"]
-    conv = conversation_store.create_conversation(user, greeting)
+    conv = conversation_store.create_conversation(user)
     get_graph().update_state(
         _thread_config(conv["id"]),
         {"messages": [AIMessage(content=greeting)], "summary": DEFAULT_SUMMARY},
@@ -152,6 +130,13 @@ def _active_title(messages) -> str | None:
                 return text[:20] + ("…" if len(text) > 20 else "")
     return None
 
+def _render_references(references: list[dict]) -> None:
+    # RAG 命中片段折叠展示，默认收起
+    with st.expander(f"参考资料（{len(references)} 条 RAG 命中片段）", expanded=False):
+        for i, ref in enumerate(references, 1):
+            st.markdown(f"**{i}. {ref.get('source', '未知')}**")
+            st.caption(ref.get("snippet", ""))
+
 # 如果没登录，显示登录框，并终止后续渲染
 if st.session_state["user_id"] is None:
     with st.form("login_form"):
@@ -196,7 +181,18 @@ with st.sidebar:
         st.session_state["messages"] = []
         st.session_state.pop("last_uploaded", None) # 清空上传记录
         st.session_state.pop("last_work_upload", None)
+        st.session_state.pop("chat_model_name", None)
         st.rerun()
+
+    model_options = get_chat_model_options()
+    if st.session_state.get("chat_model_name") not in model_options:
+        st.session_state["chat_model_name"] = model_options[0]
+    st.selectbox(
+        "聊天模型",
+        model_options,
+        key="chat_model_name",
+        help="作用于最终回答与子 Agent 任务执行；规划、审核、摘要仍使用配置里的小模型。",
+    )
 
     st.divider()
     st.subheader("会话")
@@ -356,6 +352,9 @@ for msg in st.session_state["messages"]:
         if text.strip():
             with st.chat_message("assistant"):
                 st.write(text)
+                refs = (msg.additional_kwargs or {}).get("references") or []
+                if refs:
+                    _render_references(refs)
 
 chat_value = st.chat_input(
     accept_file="multiple",
@@ -424,11 +423,13 @@ if chat_value and (chat_value.text.strip() or chat_value.files):
     context = _agent_context()
 
     answer_text = ""
+    references = []
     step_count = 0
     ok = True
     with st.chat_message("assistant"):
         status_box = st.status("多 Agent 协作中...", expanded=True)
         answer_ph = st.empty()
+        refs_ph = st.empty()
         try:
             for event in graph.stream(
                 input_state, config, context=context, stream_mode="custom"
@@ -440,6 +441,8 @@ if chat_value and (chat_value.text.strip() or chat_value.files):
                     if label:
                         step_count += 1
                         status_box.markdown(f"{step_count}. {label}")
+                elif event.get("type") == "references":
+                    references = event.get("items") or []
                 elif event.get("type") == "token":
                     answer_text += event.get("text", "")
                     answer_ph.markdown(answer_text)
@@ -457,6 +460,9 @@ if chat_value and (chat_value.text.strip() or chat_value.files):
             st.error(f"生成回复失败：{e}")
         else:
             status_box.update(label=f"协作过程（{step_count} 步）", state="complete", expanded=False)
+        if references:
+            with refs_ph.container():
+                _render_references(references)
 
     values = graph.get_state(config).values or {}
     messages = list(values.get("messages") or [])

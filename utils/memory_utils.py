@@ -2,8 +2,8 @@ from tools import compressor_llm
 from langchain_core.messages import SystemMessage
 from logger_handler import logger
 
-def summarize_history(history_text: str) -> str:
-    """调用大模型对历史对话进行摘要压缩，结果自动去除空白字符并容错返回默认值。"""
+def summarize_history(history_text: str) -> str | None:
+    """调用大模型对历史对话进行摘要压缩；失败或结果为空时返回 None，由调用方决定降级策略。"""
     prompt = (
         "你是一个无情的记忆压缩器。请阅读以下用户与AI的历史对话，"
         "提取出关于用户的关键信息（姓名、偏好、正在讨论的核心话题等），"
@@ -13,7 +13,7 @@ def summarize_history(history_text: str) -> str:
     try:
         response = compressor_llm.invoke([SystemMessage(content=prompt)])
         content = getattr(response, "content", None) or ""
-        return str(content).strip() or "无前情提要。"
+        return str(content).strip() or None
     except Exception as e:
         logger.error(f"摘要压缩失败: {e}")
-        return "前情摘要生成失败，请重试。"
+        return None

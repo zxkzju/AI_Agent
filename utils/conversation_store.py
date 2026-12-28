@@ -1,18 +1,16 @@
-#会话存储：把每个用户的聊天记录按会话持久化到 Postgres
-from psycopg.types.json import Jsonb
+#会话存储：把每个用户的会话元数据持久化到 Postgres（消息正文由 LangGraph checkpoint 保存）
 from db import get_pool, ensure_schema
 
 DEFAULT_TITLE = "新对话"
 
 
-def create_conversation(user_id:str,greeting:str)->dict:
+def create_conversation(user_id:str)->dict:
     ensure_schema()
-    messages=[{"role":"assistant","content":greeting}]
     with get_pool().connection() as conn:
         row=conn.execute(
-            "INSERT INTO chat_conversations (user_id, messages) VALUES (%s, %s) "
-            "RETURNING id, title, summary, messages",
-            (user_id,Jsonb(messages)),
+            "INSERT INTO chat_conversations (user_id) VALUES (%s) "
+            "RETURNING id, title, summary",
+            (user_id,),
         ).fetchone()
     return row
 
@@ -31,7 +29,7 @@ def get_conversation(conversation_id:int,user_id:str)->dict|None:
     ensure_schema()
     with get_pool().connection() as conn:
         return conn.execute(
-            "SELECT id, title, summary, messages FROM chat_conversations "
+            "SELECT id, title, summary FROM chat_conversations "
             "WHERE id = %s AND user_id = %s",
             (conversation_id,user_id),
         ).fetchone()
@@ -48,7 +46,7 @@ def delete_conversation(conversation_id:int,user_id:str)->int:
 
 
 def touch_conversation(conversation_id:int,user_id:str,new_title:str|None=None)->None:
-    """只更新活跃时间与（仍是默认标题时的）标题；消息与摘要由 LangGraph checkpoint 保存。"""
+    """只更新活跃时间与（仍是默认标题时的）标题；消息由 LangGraph checkpoint 保存。"""
     ensure_schema()
     with get_pool().connection() as conn:
         conn.execute(

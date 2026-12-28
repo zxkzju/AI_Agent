@@ -7,11 +7,11 @@
 
 - **多 Agent 协作**：分析问题派发任务 → 子 Agent 执行 → 审核（驳回可回炉重派）→ 总结回答；Web 端可实时看到协作步骤。
 - **长期记忆**：基于 PostgreSQL Store，跨会话记住用户的称呼、偏好等信息（子 Agent 自动写入；超过 10 条自动合并压缩）；回答前自动召回并注入提示词。
-- **专属知识库 (RAG)**：基于 Chroma 向量库，按 user_id 多用户隔离上传 PDF/TXT，research 子 Agent 检索问答。
+- **专属知识库 (RAG)**：基于 Chroma 向量库，按 user_id 多用户隔离上传 PDF/TXT，research 子 Agent 检索问答；Web 端回答下方折叠展示命中的参考片段（来源 + 摘要）。
 - **多模态视觉理解**：qwen3-vl-plus 先描述图片再交给主模型（Web 上传图片；QQ 发图及发图后 300 秒内的文字追问）。
 - **会话前情提要**：消息超过阈值时自动把旧消息压缩进摘要（compact 节点），保留最近几条原文，防 Token 溢出。
 - **多端接入**：
-  - Web 端（Streamlit）：登录/注册隔离、多会话管理、知识库与文件处理区、流式打字机输出、协作过程面板。
+  - Web 端（Streamlit）：登录/注册隔离、多会话管理、知识库与文件处理区、流式打字机输出、协作过程面板、侧边栏聊天模型切换。
   - QQ 机器人（qq-botpy）：群聊 @ / 群全量触发（@、关键词“林克”、图片）、C2C 私聊（原生“输入中”状态），thread 按 openid 按人隔离，人设走“林克”persona。
 - **丰富工具链**：知识库检索、联网搜索（Tavily）、高德天气/定位、长期记忆写入、上传文件查看/读取/精确替换/整体重写。
 
@@ -47,7 +47,7 @@ pip install -r requirements.txt
 | `DATABASE_URI` | PostgreSQL 连接串，默认 `postgresql://postgres:postgres@localhost:5432/postgres` |
 | `APP_SECRET` | QQ 机器人 AppSecret（APP_ID 在 `utils/qq_bot.py` 顶部） |
 
-模型名称、接口地址、分块参数、压缩阈值、审核重试次数、提示词路径分别在 `config/rag.yml`、`config/chroma.yml`、`config/agent.yml`、`config/prompts.yml` 中配置。
+模型名称（含侧边栏可选的聊天模型列表 `chat_model_options`）、接口地址、分块参数、压缩阈值、长期记忆阈值、审核重试次数、提示词路径分别在 `config/rag.yml`、`config/chroma.yml`、`config/agent.yml`、`config/prompts.yml` 中配置。
 
 ### 4. 启动 Web 端
 
@@ -74,7 +74,7 @@ agent_project_langgraph/
 ├── config/
 │   ├── rag.yml              # 模型名与接口地址
 │   ├── chroma.yml           # 向量库与分块参数
-│   ├── agent.yml            # 图参数（压缩阈值、QQ 追问窗口、审核重试）
+│   ├── agent.yml            # 图参数（会话压缩阈值、长期记忆阈值、QQ 追问窗口、审核重试）
 │   └── prompts.yml          # 提示词文件路径
 ├── prompts/                 # writer / planner / reviewer / research / file / memory / qq_persona / rag_summarize
 ├── utils/
@@ -97,7 +97,7 @@ agent_project_langgraph/
 │   ├── file_handler.py      # 上传文件/图片读写与文本提取
 │   ├── factory.py / config_handler.py / prompt_loader.py / path_tool.py / logger_handler.py
 ├── data/                    # users.json、上传文件与示例知识文件
-├── logs/                    # 运行日志
+├── logs/                    # 运行日志（按大小滚动：单文件 5MB，保留 5 份；QQ 机器人日志单独在 logs/qq/）
 ├── requirements.txt
 └── README.md
 ```
@@ -120,9 +120,11 @@ START → intake（图片/追问识别）→ recall（召回长期记忆）→ p
 
 **多租户隔离**：向量库、长期记忆都以 `user_id` 作为 namespace。Web 端 `user_id` 为登录用户名；QQ 端为 `member_openid`（群）/ `user_openid`（私聊），thread id 为 `qq:{openid}`，群聊按人隔离。
 
-**记忆压缩**：`save_memory` 时若长期记忆已 ≥10 条，自动把最早的 5 条合并成一条 150 字内总结；会话消息超过 `compact_max_messages`（默认 10）时，compact 节点把旧消息并入 `summary` 前情提要并只保留最近 `compact_keep_tail`（默认 4）条。
+**记忆压缩**：`save_memory` 时若长期记忆条数达到 `memory_compress_threshold`（默认 10），自动把最早的 `memory_compress_batch`（默认 5）条合并成一条 150 字内总结；recall 与压缩共用拉取上限 `memory_fetch_limit`（默认 50）。会话消息超过 `compact_max_messages`（默认 10）时，compact 节点把旧消息并入 `summary` 前情提要并只保留最近 `compact_keep_tail`（默认 4）条。
 
 **QQ 原生“输入中”状态**：私聊回复前发送 `msg_type=6` 的 `input_notify` 请求，规避 QQ 官方 5 秒被动回复超时限制。
+
+**模型切换与参考资料**：Web 侧边栏「聊天模型」取自 `config/rag.yml` 的 `chat_model_options`（默认模型排第一），通过 `AgentContext.model` 作用于 writer 最终回答、子 Agent 执行与 RAG 总结；planner / reviewer / compact / 记忆压缩仍用 `ys_chat_model_name`，QQ 端固定默认模型。RAG 命中片段走工具 artifact 收集到状态 `references`，writer 通过 custom 事件 `{type:"references"}` 发给 UI，并写入最终 AIMessage 的 `additional_kwargs`，刷新/切换会话后仍可展开查看。
 
 ## 免责声明
 

@@ -1,5 +1,6 @@
 from langchain_chroma import Chroma
 from langchain_text_splitters import RecursiveCharacterTextSplitter
+from chromadb.config import Settings
 from collections import Counter
 from config_handler import chroma_conf
 from factory import embed_model
@@ -14,6 +15,7 @@ class VectorStoreService(object):
             collection_name=chroma_conf["collection_name"],
             embedding_function=embed_model,
             persist_directory=get_abs_path(chroma_conf["persist_directory"]),
+            client_settings=Settings(anonymized_telemetry=False),
         )
         self.spliter=RecursiveCharacterTextSplitter(
             chunk_size=chroma_conf["chunk_size"],
