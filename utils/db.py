@@ -16,7 +16,8 @@ def get_pool() -> ConnectionPool:
         with _pool_lock:
             if _pool is None:
                 _pool = ConnectionPool(
-                    conninfo=DB_URI, min_size=1, max_size=5,
+                    # 后台多会话并发生成（checkpointer + store）与页面查询共用该池，容量过小会互相等连接
+                    conninfo=DB_URI, min_size=1, max_size=int(os.getenv("DB_POOL_MAX_SIZE", "20")),
                     kwargs={"autocommit": True, "row_factory": dict_row},
                     check=ConnectionPool.check_connection, open=True,
                 )

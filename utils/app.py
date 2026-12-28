@@ -2,7 +2,8 @@ import streamlit as st
 import hashlib
 import os
 import time
-from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage
+import uuid
+from langchain_core.messages import AIMessage, HumanMessage
 from agent import get_graph
 from agent.prompts import DEFAULT_SUMMARY
 from factory import get_chat_model_options
@@ -19,12 +20,46 @@ from file_handler import (
 )
 from user_store import register_user, verify_user
 import conversation_store
+from conversation_store import IMAGE_PLACEHOLDER, ATTACH_PLACEHOLDER
+from run_manager import runs, pending_map
 
 CHAT_FILE_PREVIEW_CHARS = 8000
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp")
 CHAT_FILE_TYPES = ["png", "jpg", "jpeg", "webp", "pdf", "doc", "docx", "txt", "md"]
-IMAGE_PLACEHOLDER = "（发送了图片）"
-ATTACH_PLACEHOLDER = "（发送了附件）"
+
+# 等待 AI 回复期间的三点跳动动画（CSS 动画在前端运行，脚本阻塞时也能持续播放）
+TYPING_HTML = """
+<style>
+@keyframes lg-typing-bounce {
+  0%, 80%, 100% { transform: translateY(0); opacity: 0.35; }
+  40% { transform: translateY(-5px); opacity: 1; }
+}
+.lg-typing { display: inline-flex; align-items: center; gap: 5px; padding: 4px 2px; }
+.lg-typing .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; animation: lg-typing-bounce 1.2s infinite ease-in-out; }
+.lg-typing .dot:nth-child(2) { animation-delay: 0.15s; }
+.lg-typing .dot:nth-child(3) { animation-delay: 0.3s; }
+.lg-typing .typing-text { margin-left: 6px; font-size: 0.9rem; opacity: 0.75; }
+</style>
+<div class="lg-typing">
+  <span class="dot"></span><span class="dot"></span><span class="dot"></span>
+  <span class="typing-text">AI 正在思考…</span>
+</div>
+"""
+
+# 侧边栏会话标题旁的「生成中」小圆点动画
+SIDEBAR_BUSY_HTML = """
+<style>
+@keyframes lg-busy-bounce {
+  0%, 80%, 100% { transform: translateY(0); opacity: 0.35; }
+  40% { transform: translateY(-4px); opacity: 1; }
+}
+.lg-busy { display: inline-flex; align-items: center; gap: 3px; padding: 0 2px; }
+.lg-busy i { width: 6px; height: 6px; border-radius: 50%; background: #ff4b4b; animation: lg-busy-bounce 1.2s infinite ease-in-out; }
+.lg-busy i:nth-child(2) { animation-delay: 0.15s; }
+.lg-busy i:nth-child(3) { animation-delay: 0.3s; }
+</style>
+<span class="lg-busy"><i></i><i></i><i></i></span>
+"""
 
 # 初始化 RAG 服务（全局单例，与工具共用同一个实例）
 rag_service = get_rag_service()
@@ -71,6 +106,7 @@ def _agent_context() -> dict:
 
 def _load_conversation(conv: dict):
     st.session_state["conversation_id"] = conv["id"]
+    st.session_state.pop("last_steps", None)
     values = get_graph().get_state(_thread_config(conv["id"])).values or {}
     st.session_state["messages"] = list(values.get("messages") or [])
 
@@ -110,6 +146,7 @@ def switch_conversation(conversation_id: int):
         _load_conversation(conv)
 
 def delete_chat(conversation_id: int):
+    runs.cancel(f"web:{conversation_id}")  # 该会话若在后台生成中，先叫停
     conversation_store.delete_conversation(conversation_id, st.session_state["user_id"])
     try:
         get_graph().checkpointer.delete_thread(f"web:{conversation_id}")
@@ -120,22 +157,28 @@ def delete_chat(conversation_id: int):
         st.session_state["conversation_id"] = None
         _ensure_active_conversation()
 
-def _active_title(messages) -> str | None:
-    # 标题用用户原始文字（display），避免把图片描述/文件预览截进标题；纯附件占位文案不作标题
-    for m in messages:
-        if isinstance(m, HumanMessage):
-            extra = m.additional_kwargs or {}
-            text = (extra.get("display") or (m.content if isinstance(m.content, str) else "")).strip()
-            if text and text not in (IMAGE_PLACEHOLDER, ATTACH_PLACEHOLDER):
-                return text[:20] + ("…" if len(text) > 20 else "")
-    return None
-
 def _render_references(references: list[dict]) -> None:
     # RAG 命中片段折叠展示，默认收起
     with st.expander(f"参考资料（{len(references)} 条 RAG 命中片段）", expanded=False):
         for i, ref in enumerate(references, 1):
             st.markdown(f"**{i}. {ref.get('source', '未知')}**")
             st.caption(ref.get("snippet", ""))
+
+def _sync_screen_messages(config: dict) -> list:
+    # 屏幕历史只追加不替换：把 checkpoint 里新出现的消息（后台完成的回复）追加进来，
+    # 并裁掉已回滚（失败撤回）的尾部消息。若拿压缩/重建后的列表重绘，旧气泡会作为残留元素发灰显示。
+    state_msgs = list((get_graph().get_state(config).values or {}).get("messages") or [])
+    state_ids = {getattr(m, "id", None) for m in state_msgs}
+    cur = list(st.session_state.get("messages") or [])
+    cur_ids = {getattr(m, "id", None) for m in cur}
+    for m in state_msgs:
+        mid = getattr(m, "id", None)
+        if mid not in cur_ids:
+            cur.append(m)
+            cur_ids.add(mid)
+    while cur and getattr(cur[-1], "id", None) not in state_ids:
+        cur.pop()
+    return cur
 
 # 如果没登录，显示登录框，并终止后续渲染
 if st.session_state["user_id"] is None:
@@ -198,10 +241,19 @@ with st.sidebar:
     st.subheader("会话")
     st.button("新建对话", on_click=new_conversation, width="stretch")
     conversations = conversation_store.list_conversations(st.session_state["user_id"])
+    pending = pending_map([f"web:{c['id']}" for c in conversations])
+    # 没等到回复的会话（等待时切走/刷新打断的）：统一切到后台自动补完，不再依赖当前打开哪个会话
+    auto_context = _agent_context()
+    for c in conversations:
+        tid = f"web:{c['id']}"
+        if tid in pending:
+            runs.start_resume(tid, {"configurable": {"thread_id": tid}}, auto_context, st.session_state["user_id"], pending[tid])
     if conversations:
         with st.container(height=240, border=False):
             for c in conversations:
+                tid = f"web:{c['id']}"
                 is_active = c["id"] == st.session_state.get("conversation_id")
+                busy = runs.is_running(tid)
                 with st.container(horizontal=True, vertical_alignment="center"):
                     st.button(
                         c["title"],
@@ -211,6 +263,10 @@ with st.sidebar:
                         width="stretch",
                         type="primary" if is_active else "secondary",
                     )
+                    if busy:
+                        st.markdown(SIDEBAR_BUSY_HTML, unsafe_allow_html=True)
+                    elif tid in pending and runs.is_failed(tid, pending[tid]):
+                        st.markdown("⚠️")
                     st.button(
                         "删除",
                         key=f"del_conv_{st.session_state['user_id']}_{c['id']}",
@@ -333,7 +389,35 @@ with st.sidebar:
                         args=(item["name"],),
                     )
 
+# --- 当前会话：对齐屏幕历史 + 消费后台任务结果 ---
+active_thread = f"web:{st.session_state['conversation_id']}"
+active_run = runs.get(active_thread)
+snap = active_run.snapshot() if active_run is not None else None
+if snap is None or snap["status"] != "running":
+    # 没有生成中的任务时才读 checkpoint 对齐（运行中 checkpoint 可能带未提交的中间写入）
+    st.session_state["messages"] = _sync_screen_messages(_thread_config())
+live_snap = None
+if snap is not None:
+    if snap["status"] == "done":
+        messages = st.session_state["messages"]
+        last_ai = messages[-1] if messages and isinstance(messages[-1], AIMessage) else None
+        if last_ai is not None and snap["steps"] and not getattr(last_ai, "tool_calls", None):
+            # 记住刚完成这一轮的协作步骤，折叠展示在对应回答上
+            st.session_state["last_steps"] = {
+                "conv_id": st.session_state["conversation_id"],
+                "msg_id": getattr(last_ai, "id", None),
+                "steps": snap["steps"],
+            }
+        runs.discard(active_thread)
+    elif snap["status"] == "running":
+        live_snap = snap
+    else:  # error
+        st.session_state.pop("last_steps", None)
+        live_snap = snap
+        runs.discard(active_thread)
+
 # 渲染历史消息
+last_steps = st.session_state.get("last_steps") or {}
 for msg in st.session_state["messages"]:
     if isinstance(msg, HumanMessage):
         extra = msg.additional_kwargs or {}
@@ -351,10 +435,35 @@ for msg in st.session_state["messages"]:
         text = msg.content if isinstance(msg.content, str) else ""
         if text.strip():
             with st.chat_message("assistant"):
+                step_list = None
+                if (
+                    last_steps.get("conv_id") == st.session_state["conversation_id"]
+                    and getattr(msg, "id", None) == last_steps.get("msg_id")
+                ):
+                    step_list = last_steps.get("steps")
+                if step_list:
+                    with st.expander(f"协作过程（{len(step_list)} 步）", expanded=False):
+                        st.markdown("\n".join(f"{i}. {s}" for i, s in enumerate(step_list, 1)))
                 st.write(text)
                 refs = (msg.additional_kwargs or {}).get("references") or []
                 if refs:
                     _render_references(refs)
+
+# 后台生成中的实时气泡（数据来自后台线程快照，脚本重跑不会打断生成）
+if live_snap is not None and live_snap["status"] == "running":
+    with st.chat_message("assistant"):
+        status_box = st.status("多 Agent 协作中...", expanded=True)
+        for i, label in enumerate(live_snap["steps"], 1):
+            status_box.markdown(f"{i}. {label}")
+        if live_snap["answer_text"]:
+            st.markdown(live_snap["answer_text"])
+        else:
+            st.markdown(TYPING_HTML, unsafe_allow_html=True)
+        if live_snap["references"]:
+            _render_references(live_snap["references"])
+elif live_snap is not None and live_snap["status"] == "error":
+    with st.chat_message("assistant"):
+        st.error(f"生成回复失败：{live_snap['error']}")
 
 chat_value = st.chat_input(
     accept_file="multiple",
@@ -363,6 +472,10 @@ chat_value = st.chat_input(
 )
 
 if chat_value and (chat_value.text.strip() or chat_value.files):
+    if runs.is_running(active_thread):
+        st.warning("上一条回复还在生成中，请稍候再发送")
+        st.stop()
+
     user_text = (chat_value.text or "").strip()
 
     saved_images = []
@@ -396,103 +509,35 @@ if chat_value and (chat_value.text.strip() or chat_value.files):
     if file_notes:
         content += "\n\n" + "\n\n".join(f"> {n}" for n in file_notes)
 
-    with st.chat_message("user"):
-        for rel_name in saved_images:
-            image_path = resolve_user_image(st.session_state["user_id"], rel_name)
-            if os.path.exists(image_path):
-                st.image(image_path, width=300)
-        st.write(display_text)
-        if saved_files:
-            st.caption("附件：" + "、".join(saved_files))
-
     extra = {"display": display_text}
     if saved_images:
         extra["images"] = saved_images
     if saved_files:
         extra["files"] = saved_files
-    user_msg = HumanMessage(content=content, additional_kwargs=extra)
+    user_msg = HumanMessage(content=content, additional_kwargs=extra, id=str(uuid.uuid4()))
 
+    # 新消息立刻进屏幕历史，生成交给后台线程：切换会话/刷新页面都不会打断，完成后由轮询同步结果
+    st.session_state["messages"] = list(st.session_state.get("messages") or []) + [user_msg]
+    st.session_state.pop("last_steps", None)
     # 图片不在 UI 侧识别：交给图里的 intake 节点处理（生成描述并写入消息内容）
     pending_images = [resolve_user_image(st.session_state["user_id"], n) for n in saved_images]
     input_state = {"messages": [user_msg]}
     if pending_images:
         input_state["pending_images"] = pending_images
+    runs.start_new(active_thread, input_state, _thread_config(), _agent_context(), st.session_state["user_id"])
+    st.rerun()
 
-    graph = get_graph()
-    config = _thread_config()
-    context = _agent_context()
+# 轮询后台进度：任务状态或未回复会话有变化时触发整页重跑（侧边栏动画与当前会话实时刷新）
+def _progress_signature(pending_now: dict) -> tuple:
+    return (runs.signature(), tuple(sorted((t, m or "") for t, m in pending_now.items())))
 
-    answer_text = ""
-    references = []
-    step_count = 0
-    ok = True
-    with st.chat_message("assistant"):
-        status_box = st.status("多 Agent 协作中...", expanded=True)
-        answer_ph = st.empty()
-        refs_ph = st.empty()
-        try:
-            for event in graph.stream(
-                input_state, config, context=context, stream_mode="custom"
-            ):
-                if not isinstance(event, dict):
-                    continue
-                if event.get("type") == "step":
-                    label = event.get("label")
-                    if label:
-                        step_count += 1
-                        status_box.markdown(f"{step_count}. {label}")
-                elif event.get("type") == "references":
-                    references = event.get("items") or []
-                elif event.get("type") == "token":
-                    answer_text += event.get("text", "")
-                    answer_ph.markdown(answer_text)
-        except Exception as e:
-            ok = False
-            logger.error(f"[app] 生成回复失败：{e}")
-            # 撤回本轮悬空的用户消息，避免下一轮出现连续两条用户消息
-            try:
-                cur = list((graph.get_state(config).values or {}).get("messages") or [])
-                if cur and isinstance(cur[-1], HumanMessage) and getattr(cur[-1], "id", None):
-                    graph.update_state(config, {"messages": [RemoveMessage(id=cur[-1].id)]})
-            except Exception as rollback_err:
-                logger.warning(f"[app] 回滚失败的用户消息出错：{rollback_err}")
-            status_box.update(label="协作失败", state="error", expanded=True)
-            st.error(f"生成回复失败：{e}")
-        else:
-            status_box.update(label=f"协作过程（{step_count} 步）", state="complete", expanded=False)
-        if references:
-            with refs_ph.container():
-                _render_references(references)
+@st.fragment(run_every=0.5)
+def _watch_progress(sig):
+    if st.session_state.get("user_id") is None:
+        return
+    convs = conversation_store.list_conversations(st.session_state["user_id"])
+    current = _progress_signature(pending_map([f"web:{c['id']}" for c in convs]))
+    if current != sig:
+        st.rerun(scope="app")
 
-    values = graph.get_state(config).values or {}
-    messages = list(values.get("messages") or [])
-    final_ai = messages[-1] if messages and isinstance(messages[-1], AIMessage) else None
-    if (
-        ok
-        and final_ai is not None
-        and not getattr(final_ai, "tool_calls", None)
-        and isinstance(final_ai.content, str)
-        and final_ai.content.strip()
-    ):
-        # 屏幕历史只追加不替换：compact 会把旧消息压缩出 checkpoint，若拿压缩后的短列表重绘，
-        # 下一轮流式生成期间上一页多出的旧气泡会作为残留元素（发灰）显示在新消息下方。
-        # 保留本轮已显示的旧消息，可保证每次重跑渲染的元素数不少于上一页、全部旧位置被覆盖。
-        st.session_state["messages"] = list(st.session_state.get("messages") or []) + [
-            user_msg,
-            final_ai,
-        ]
-    if ok and not answer_text.strip():
-        # 流式未捕获到文本时，从 checkpoint 取最终回答兜底显示
-        last_ai = next(
-            (m for m in reversed(messages)
-             if isinstance(m, AIMessage) and not getattr(m, "tool_calls", None)
-             and isinstance(m.content, str) and m.content.strip()),
-            None,
-        )
-        if last_ai is not None:
-            answer_ph.markdown(last_ai.content)
-    conversation_store.touch_conversation(
-        st.session_state["conversation_id"],
-        st.session_state["user_id"],
-        new_title=_active_title(messages),
-    )
+_watch_progress(_progress_signature(pending))
