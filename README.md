@@ -76,7 +76,7 @@ agent_project_langgraph/
 │   ├── chroma.yml           # 向量库与分块参数
 │   ├── agent.yml            # 图参数（最多任务数、会话压缩阈值、长期记忆阈值、QQ 追问窗口、审核重试）
 │   └── prompts.yml          # 提示词文件路径
-├── prompts/                 # writer / planner / reviewer / research / file / memory / qq_persona / rag_summarize
+├── prompts/                 # writer / planner / reviewer / research / file / memory / code / qq_persona / rag_summarize
 ├── utils/
 │   ├── app.py               # Streamlit Web 端主入口
 │   ├── qq_bot.py            # QQ 机器人主入口
@@ -106,7 +106,7 @@ agent_project_langgraph/
 
 ```text
 START → intake（图片/追问识别）→ recall（召回长期记忆）→ planner（分析问题、派发 ≤ max_tasks 个任务）
-      → workers（并行执行 research / file / memory 子 Agent）→ reviewer（审核）
+      → workers（并行执行 research / file / memory / code 子 Agent）→ reviewer（审核）
           ├─ 不通过且未达重试上限 → 回到 planner 重新规划
           └─ 通过 / 重试耗尽 → writer（总结回答，Web 端逐 token 流式）
       → compact?（消息超阈值则压缩前情提要）→ END

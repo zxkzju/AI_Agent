@@ -4,5 +4,6 @@ planner_prompt_path: prompts/planner_prompt.txt
 research_prompt_path: prompts/research_prompt.txt
 file_prompt_path: prompts/file_prompt.txt
 memory_prompt_path: prompts/memory_prompt.txt
+code_prompt_path: prompts/code_prompt.txt
 review_prompt_path: prompts/review_prompt.txt
 writer_prompt_path: prompts/writer_prompt.txt

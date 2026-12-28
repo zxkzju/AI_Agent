@@ -12,7 +12,7 @@ qq_image_followup_window: 300
 review_max_retries: 1
 
 # planner 每轮最多派发的子任务数（子 Agent 并行执行，同类任务合并为一个）
-max_tasks: 3
+max_tasks: 4
 
 # ================= 长期记忆（Postgres Store） =================
 

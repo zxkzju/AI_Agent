@@ -28,7 +28,7 @@ from tools import (
 
 
 def build_worker_agents(store=None, model=None) -> dict:
-    """构建三个子 Agent（compiled create_agent，独立运行、不共享主会话历史）。"""
+    """构建各类型子 Agent（compiled create_agent，独立运行、不共享主会话历史）。"""
     model = model or get_chat_model()
     research = create_agent(
         model=model,
@@ -52,7 +52,21 @@ def build_worker_agents(store=None, model=None) -> dict:
         context_schema=AgentContext,
         store=store,
     )
-    return {"research": research, "file": file, "memory": memory}
+    code = create_agent(
+        model=model,
+        tools=[
+            rag_summarize,
+            web_search,
+            list_uploaded_files,
+            read_uploaded_file,
+            replace_in_uploaded_file,
+            write_uploaded_file,
+        ],
+        system_prompt=load_prompt("code_prompt_path"),
+        middleware=[monitor_tool],
+        context_schema=AgentContext,
+    )
+    return {"research": research, "file": file, "memory": memory, "code": code}
 
 
 def _run_worker(worker, agent_name: str, instruction: str, runtime) -> tuple[str, list[dict]]:

@@ -17,7 +17,7 @@ MAX_TASKS = int(agent_conf.get("max_tasks", 3))
 
 
 class PlannedTask(BaseModel):
-    agent: Literal["research", "file", "memory"] = Field(description="子 Agent 类型")
+    agent: Literal["research", "file", "memory", "code"] = Field(description="子 Agent 类型")
     instruction: str = Field(description="自包含的任务指令")
 
 
