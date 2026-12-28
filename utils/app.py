@@ -466,7 +466,21 @@ if chat_value and (chat_value.text.strip() or chat_value.files):
 
     values = graph.get_state(config).values or {}
     messages = list(values.get("messages") or [])
-    st.session_state["messages"] = messages
+    final_ai = messages[-1] if messages and isinstance(messages[-1], AIMessage) else None
+    if (
+        ok
+        and final_ai is not None
+        and not getattr(final_ai, "tool_calls", None)
+        and isinstance(final_ai.content, str)
+        and final_ai.content.strip()
+    ):
+        # 屏幕历史只追加不替换：compact 会把旧消息压缩出 checkpoint，若拿压缩后的短列表重绘，
+        # 下一轮流式生成期间上一页多出的旧气泡会作为残留元素（发灰）显示在新消息下方。
+        # 保留本轮已显示的旧消息，可保证每次重跑渲染的元素数不少于上一页、全部旧位置被覆盖。
+        st.session_state["messages"] = list(st.session_state.get("messages") or []) + [
+            user_msg,
+            final_ai,
+        ]
     if ok and not answer_text.strip():
         # 流式未捕获到文本时，从 checkpoint 取最终回答兜底显示
         last_ai = next(

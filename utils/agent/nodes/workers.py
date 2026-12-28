@@ -1,4 +1,8 @@
-"""执行节点：按任务清单逐个运行子 Agent 并收集结果（子 Agent 内部消息不进入主会话，只回传结果文本与 RAG 命中）"""
+"""执行节点：按任务清单并行运行子 Agent 并收集结果（子 Agent 内部消息不进入主会话，只回传结果文本与 RAG 命中）"""
+
+import queue
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 
 from langchain.agents import create_agent
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
@@ -85,6 +89,23 @@ def _run_worker(worker, agent_name: str, instruction: str, runtime) -> tuple[str
     return final_text, references
 
 
+def _task_labels(tasks: list[dict]) -> list[str]:
+    # 同一类子 Agent 被派发多个任务时加 #k 区分；每类只有一个时沿用原名
+    counts: dict[str, int] = {}
+    for t in tasks:
+        counts[t.get("agent", "")] = counts.get(t.get("agent", ""), 0) + 1
+    seen: dict[str, int] = {}
+    labels: list[str] = []
+    for t in tasks:
+        name = t.get("agent", "")
+        if counts[name] > 1:
+            seen[name] = seen.get(name, 0) + 1
+            labels.append(f"{name}#{seen[name]}")
+        else:
+            labels.append(name)
+    return labels
+
+
 def make_workers_node(store=None):
     # 按所选模型懒构建并缓存子 Agent（create_agent 只在构建时绑定模型）
     worker_cache: dict[str, dict] = {}
@@ -98,41 +119,80 @@ def make_workers_node(store=None):
 
     def workers_node(state: AgentState, runtime: Runtime[AgentContext]) -> dict:
         ctx = runtime.context or {}
-        worker_agents = _agents_for(ctx.get("model"))
         tasks = state.get("plan") or []
-        results: list[dict] = []
-        collected_refs: list[dict] = []
-        for task in tasks:
+        if not tasks:
+            return {"task_results": [], "references": []}
+        worker_agents = _agents_for(ctx.get("model"))
+        labels = _task_labels(tasks)
+
+        # 子 Agent 在子线程里并行跑：它们产生的事件先入队，统一由节点线程写给 stream_writer，
+        # 避免多线程并发调用 stream_writer；每个任务结束时投递 ("done", idx) 哨兵
+        events_q: queue.Queue = queue.Queue()
+        results: list[dict | None] = [None] * len(tasks)
+        refs_per_task: list[list[dict]] = [[] for _ in tasks]
+
+        def run_one(idx: int) -> None:
+            task = tasks[idx]
             agent_name = task.get("agent", "")
             instruction = task.get("instruction", "")
-            worker = worker_agents.get(agent_name)
-            emit(runtime, f"开始任务 [{agent_name}]：{brief(instruction)}")
-            if worker is None:
-                results.append({
-                    "agent": agent_name, "instruction": instruction,
-                    "ok": False, "output": "", "error": f"未知任务类型：{agent_name}",
-                })
-            else:
-                try:
-                    output, refs = _run_worker(worker, agent_name, instruction, runtime)
-                    collected_refs.extend(refs)
-                    ok = bool(output)
-                    results.append({
+            try:
+                worker = worker_agents.get(agent_name)
+                if worker is None:
+                    results[idx] = {
                         "agent": agent_name, "instruction": instruction,
-                        "ok": ok, "output": output, "error": "" if ok else "子 Agent 未返回内容",
-                    })
+                        "ok": False, "output": "", "error": f"未知任务类型：{agent_name}",
+                    }
+                    return
+                proxy = SimpleNamespace(
+                    context=ctx,
+                    stream_writer=lambda event: events_q.put(("event", event)),
+                )
+                try:
+                    output, refs = _run_worker(worker, labels[idx], instruction, proxy)
                 except Exception as e:
                     logger.error(f"[workers] 任务执行失败（{agent_name}）：{e}")
-                    results.append({
+                    results[idx] = {
                         "agent": agent_name, "instruction": instruction,
                         "ok": False, "output": "", "error": str(e),
-                    })
-            r = results[-1]
-            if r["ok"]:
-                emit(runtime, f"任务 [{agent_name}] 完成：{brief(r['output'], 50)}")
-            else:
-                emit(runtime, f"任务 [{agent_name}] 失败：{brief(r['error'], 50)}")
+                    }
+                else:
+                    refs_per_task[idx] = refs
+                    ok = bool(output)
+                    results[idx] = {
+                        "agent": agent_name, "instruction": instruction,
+                        "ok": ok, "output": output, "error": "" if ok else "子 Agent 未返回内容",
+                    }
+            finally:
+                events_q.put(("done", idx))
 
+        # 所有任务的“开始任务”先按计划顺序发给 UI，再并行启动
+        for idx, task in enumerate(tasks):
+            emit(runtime, f"开始任务 [{labels[idx]}]：{brief(task.get('instruction', ''))}")
+
+        writer = getattr(runtime, "stream_writer", None)
+        with ThreadPoolExecutor(max_workers=len(tasks), thread_name_prefix="worker") as pool:
+            futures = [pool.submit(run_one, idx) for idx in range(len(tasks))]
+            remaining = len(tasks)
+            while remaining:
+                kind, payload = events_q.get()
+                if kind == "done":
+                    remaining -= 1
+                    idx = payload
+                    r = results[idx] or {}
+                    if r.get("ok"):
+                        emit(runtime, f"任务 [{labels[idx]}] 完成：{brief(r.get('output'), 50)}")
+                    else:
+                        emit(runtime, f"任务 [{labels[idx]}] 失败：{brief(r.get('error'), 50)}")
+                elif writer is not None:
+                    try:
+                        writer(payload)
+                    except Exception:
+                        pass
+        for f in futures:
+            if f.exception() is not None:
+                logger.error(f"[workers] 子任务线程异常：{f.exception()}")
+
+        collected_refs = [ref for refs in refs_per_task for ref in refs]
         references, seen = [], set()
         for ref in collected_refs:
             key = (ref.get("source"), ref.get("snippet"))

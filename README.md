@@ -106,14 +106,14 @@ agent_project_langgraph/
 
 ```text
 START → intake（图片/追问识别）→ recall（召回长期记忆）→ planner（分析问题、派发 ≤3 个任务）
-      → workers（顺序执行 research / file / memory 子 Agent）→ reviewer（审核）
+      → workers（并行执行 research / file / memory 子 Agent）→ reviewer（审核）
           ├─ 不通过且未达重试上限 → 回到 planner 重新规划
           └─ 通过 / 重试耗尽 → writer（总结回答，Web 端逐 token 流式）
       → compact?（消息超阈值则压缩前情提要）→ END
 ```
 
 - 闲聊消息 planner 派发空任务，直接跳过 workers 与审核。
-- 子 Agent（create_agent）独立运行，内部工具调用过程不进入主会话消息，只回传任务结果。
+- 子 Agent（create_agent）独立运行，内部工具调用过程不进入主会话消息，只回传任务结果；多个任务由线程池并行执行，结果与引用仍按计划顺序回填。
 - Web 端通过 `stream_mode="custom"` 接收 `{type:"step"}` / `{type:"token"}` 事件，实时展示协作步骤与打字机效果；QQ 端同步取最终回答文本后回复。
 
 ## 核心实现细节
